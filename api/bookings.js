@@ -1,12 +1,14 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { BlobPreconditionFailedError, get, put } from '@vercel/blob';
+import { BlobPreconditionFailedError, get, list, put } from '@vercel/blob';
 
 const cookieName = '__Host-l105';
+const legacyPrefix = 'bookings/weeks/';
+const schedulePath = 'bookings/schedule.json';
 const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
   Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
 const addDays = (day, count) => new Date(Date.parse(day) + count * 86400000).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day).getUTCDay() + 6) % 7));
-const key = day => 'bookings/weeks/' + monday(day) + '.json';
+const legacyKey = day => legacyPrefix + monday(day) + '.json';
 const ownerId = token => createHash('sha256').update(token).digest('hex');
 
 class BookingError extends Error {
@@ -19,31 +21,86 @@ function json(data, status = 200, cookie) {
   return Response.json(data, { status, headers });
 }
 
-async function readWeek(path) {
+async function readBookings(path) {
   const result = await get(path, { access: 'private', useCache: false });
-  if (!result) return { entries: [], etag: null };
+  if (!result) return null;
   const entries = await new Response(result.stream).json();
-  if (!Array.isArray(entries)) throw Error('Unexpected week format');
+  if (!Array.isArray(entries)) throw Error('Unexpected booking data format');
   return { entries, etag: result.blob.etag };
 }
 
-async function changeWeek(path, change) {
+async function readLegacyWeeks(start, end) {
+  const paths = [...new Set([legacyKey(start), legacyKey(end)])];
+  const weeks = await Promise.all(paths.map(readBookings));
+  return weeks.flatMap(week => week?.entries ?? []);
+}
+
+async function readLegacySchedule() {
+  const entries = [];
+  let cursor;
+  do {
+    const page = await list({ prefix: legacyPrefix, cursor, limit: 20 });
+    const weeks = await Promise.all(page.blobs.map(async ({ pathname }) => {
+      const week = await readBookings(pathname);
+      if (!week) throw Error('A legacy booking file could not be read');
+      return week;
+    }));
+    for (const week of weeks) entries.push(...week.entries);
+    if (page.hasMore && !page.cursor) throw Error('Could not page through legacy booking files');
+    cursor = page.hasMore ? page.cursor : undefined;
+  } while (cursor);
+  return entries;
+}
+
+async function changeSchedule(change) {
+  // One conditional write keeps moves atomic, including moves between calendar weeks.
+  // Before the first successful write, the old weekly files still provide the schedule.
   for (let attempt = 0; attempt < 6; attempt++) {
-    const { entries, etag } = await readWeek(path);
+    const current = await readBookings(schedulePath);
+    const entries = current?.entries ?? await readLegacySchedule();
     const next = change(entries);
     try {
-      await put(path, JSON.stringify(next), {
+      await put(schedulePath, JSON.stringify(next), {
         access: 'private', contentType: 'application/json', addRandomSuffix: false,
-        ...(etag ? { allowOverwrite: true, ifMatch: etag } : { allowOverwrite: false })
+        ...(current ? { allowOverwrite: true, ifMatch: current.etag } : { allowOverwrite: false })
       });
       return;
     } catch (error) {
       if (error instanceof BlobPreconditionFailedError) continue;
-      if (!etag && (await readWeek(path)).etag) continue;
+      if (!current && await readBookings(schedulePath)) continue;
       throw error;
     }
   }
   throw new BookingError(409, 'The schedule changed. Refresh and try again.');
+}
+
+function validateTime(day, start, end) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) ||
+      start < 0 || end > 1440 || start >= end || start % 15 || end % 15) {
+    throw new BookingError(400, 'Choose a valid start and end in 15-minute steps.');
+  }
+  const now = new Date(Date.now() + 8 * 3600000).toISOString();
+  const minute = +now.slice(11, 13) * 60 + +now.slice(14, 16);
+  if (day < now.slice(0, 10) || (day === now.slice(0, 10) && start < minute)) {
+    throw new BookingError(400, 'Choose a start time that hasn’t passed.');
+  }
+}
+
+function checkAvailability(entries, day, start, end, ignoredId) {
+  if (entries.some(b => (ignoredId === undefined || b.id !== ignoredId) && b.day === day && start < b.end_min && end > b.start_min)) {
+    throw new BookingError(409, 'That time overlaps another booking. Choose a free slot.');
+  }
+}
+
+function ownedBooking(entries, id, owner, previous) {
+  const booking = entries.find(b => b.id === id && b.owner === owner);
+  if (!booking) throw new BookingError(404, 'Open the browser profile used to make this booking, or check whether it was cancelled.');
+  if (booking.day !== previous.day ||
+      (previous.start !== undefined && booking.start_min !== previous.start) ||
+      (previous.end !== undefined && booking.end_min !== previous.end)) {
+    throw new BookingError(409, 'This booking changed. Close this window and open the booking again.');
+  }
+  return booking;
 }
 
 async function handle(request) {
@@ -57,16 +114,15 @@ async function handle(request) {
     const start = url.searchParams.get('start');
     if (!validDay(start)) throw new BookingError(400, 'Choose a valid week.');
     const end = addDays(start, 6);
-    const paths = [...new Set([key(start), key(end)])];
-    const weeks = await Promise.all(paths.map(readWeek));
-    const bookings = weeks.flatMap(week => week.entries)
+    const schedule = await readBookings(schedulePath);
+    const bookings = (schedule?.entries ?? await readLegacyWeeks(start, end))
       .filter(b => b.day >= start && b.day <= end)
       .sort((a,b) => a.day.localeCompare(b.day) || a.start_min - b.start_min)
       .map(({ owner: creator, ...booking }) => ({ ...booking, mine: !!owner && owner === creator }));
     return json({ bookings }, 200, known ? undefined : randomBytes(32).toString('hex'));
   }
 
-  if (!['POST','DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
+  if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
   if (request.headers.get('origin') !== url.origin) throw new BookingError(403, 'Open the booking page to change a reservation.');
   if (!known) throw new BookingError(401, 'Allow cookies and reload the calendar to book.');
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new BookingError(415, 'Expected JSON.');
@@ -75,30 +131,38 @@ async function handle(request) {
   let body;
   try { body = JSON.parse(raw); } catch { throw new BookingError(400, 'Invalid booking details.'); }
   if (!validDay(body?.day)) throw new BookingError(400, 'Choose a valid date.');
-  const { day, start, end } = body;
+  const { day, start, end, id } = body;
   if (request.method === 'DELETE') {
-    if (typeof body.id !== 'string') throw new BookingError(400, 'Choose a booking to cancel.');
-    await changeWeek(key(day), entries => {
-      const found = entries.find(b => b.id === body.id && b.day === day && b.owner === owner);
-      if (!found) throw new BookingError(404, 'Use the browser you booked with to cancel.');
-      return entries.filter(b => b !== found);
+    if (typeof id !== 'string') throw new BookingError(400, 'Choose a booking to cancel.');
+    await changeSchedule(entries => {
+      const booking = ownedBooking(entries, id, owner, body);
+      return entries.filter(b => b !== booking);
     });
     return json({ cancelled: true });
   }
-  const name = typeof body.name === 'string' ? body.name.trim() : '';
-  if (!/^\p{L}{1,5}$/u.test(name) || !Number.isInteger(start) || !Number.isInteger(end) ||
-      start < 0 || end > 1440 || start >= end || start % 15 || end % 15) {
-    throw new BookingError(400, 'Enter 1–5 initials and choose a valid time in 15-minute steps.');
+
+  validateTime(day, start, end);
+  if (request.method === 'PATCH') {
+    const { previous } = body;
+    if (typeof id !== 'string' || !validDay(previous?.day) ||
+        !Number.isInteger(previous.start) || !Number.isInteger(previous.end)) {
+      throw new BookingError(400, 'Choose a booking to reschedule.');
+    }
+    await changeSchedule(entries => {
+      const booking = ownedBooking(entries, id, owner, previous);
+      checkAvailability(entries, day, start, end, id);
+      return entries.map(b => b === booking ? { ...b, day, start_min: start, end_min: end } : b);
+    });
+    return json({ id });
   }
-  const now = new Date(Date.now() + 8 * 3600000).toISOString();
-  if (day < now.slice(0, 10) || (day === now.slice(0, 10) && start < +now.slice(11, 13) * 60 + +now.slice(14, 16))) {
-    throw new BookingError(400, 'Choose a start time that hasn’t passed.');
+
+  const name = typeof body.name === 'string' ? body.name.trim().normalize('NFC') : '';
+  if (name.length > 60 || !/\p{L}/u.test(name) || /\p{Cc}/u.test(name)) {
+    throw new BookingError(400, 'Enter a name of up to 60 characters.');
   }
   const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end };
-  await changeWeek(key(day), entries => {
-    if (entries.some(b => b.day === day && start < b.end_min && end > b.start_min)) {
-      throw new BookingError(409, 'That time overlaps another booking. Choose a free slot.');
-    }
+  await changeSchedule(entries => {
+    checkAvailability(entries, day, start, end);
     return [...entries, entry];
   });
   return json({ id: entry.id }, 201);

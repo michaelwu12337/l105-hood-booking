@@ -14,6 +14,7 @@ jobs:
           - { os: windows-2025, profile: chrome }
           - { os: windows-2025, profile: edge }
           - { os: windows-2025, profile: firefox }
+          - { os: macos-15, profile: safari }
           - { os: macos-15, profile: webkit }
           - { os: macos-15, profile: iphone }
           - { os: macos-15, profile: android }
@@ -30,7 +31,19 @@ jobs:
         run: pnpm exec playwright install firefox
       - if: matrix.profile == 'webkit' || matrix.profile == 'iphone'
         run: pnpm exec playwright install webkit
+      - if: matrix.profile == 'safari'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - if: matrix.profile == 'safari'
+        run: |
+          sudo safaridriver --enable
+          python3 -m pip install selenium
+      - name: Test native Safari directly
+        if: matrix.profile == 'safari'
+        run: python3 tests/native-safari.py
       - name: Test production directly
+        if: matrix.profile != 'safari'
         run: node tests/live-check.mjs ${{ matrix.profile }}
       - name: Test production over verified WireGuard egress
         if: '${{ !cancelled() }}'

@@ -45,7 +45,8 @@ async function shared(date, expected, previous) {
 }
 async function slot(date) {
   const entries = await read(observer, date);
-  for (let start = 15; start < 1440; start += 15) {
+  for (let i = 0; i < 96; i++) {
+    const start = (90 + Object.keys(profiles).indexOf(profile) * 120 + i * 15) % 1440;
     if (!entries.some(b => b.day === date && b.start_min < start + 15 && b.end_min > start)) {
       return { day: date, start, end: start + 15 };
     }
@@ -61,7 +62,7 @@ async function submit(method) {
   const result = page.waitForResponse(r => new URL(r.url()).pathname === '/api/bookings' && r.request().method() === method);
   await btn(page, '#submit');
   const response = await result;
-  assert(response.ok(), method + ' returned HTTP ' + response.status());
+  if (!response.ok()) throw Error(method + ' returned HTTP ' + response.status() + ': ' + (await response.json()).message);
   await page.locator('#booking-dialog').waitFor({ state: 'hidden' });
   await page.locator('#days[aria-busy="false"]').waitFor();
 }

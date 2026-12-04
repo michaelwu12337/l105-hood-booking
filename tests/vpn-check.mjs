@@ -59,7 +59,8 @@ try {
   }
   assert(direct && vpn && direct !== vpn, 'Could not verify a different VPN egress');
   console.log('Verified distinct direct and WireGuard public egress');
-  const result = spawn(process.execPath, ['tests/live-check.mjs', process.argv[2]], {
+  const safari = process.argv[2] === 'safari';
+  const result = spawn(safari ? 'python3' : process.execPath, safari ? ['tests/native-safari.py'] : ['tests/live-check.mjs', process.argv[2]], {
     env: { ...process.env, BOOKING_TEST_PROXY: proxy }, stdio: 'inherit'
   });
   const code = await new Promise((resolve, reject) => { result.on('exit', resolve); result.on('error', reject); });

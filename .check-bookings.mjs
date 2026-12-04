@@ -8,6 +8,7 @@ class BlobNotFoundError extends Error {}
 const files = new Map();
 const schedulePath = 'bookings/schedule.json';
 let failNextWrite = false;
+let loseNextWriteResponse = false;
 let listCalls = 0;
 const seed = (path, entries) => files.set(path, { data: JSON.stringify(entries), etag: '"' + randomUUID() + '"' });
 
@@ -45,6 +46,10 @@ mock.module('@vercel/blob', { exports: {
       throw new BlobPreconditionFailedError();
     }
     seed(path, JSON.parse(data));
+    if (loseNextWriteResponse) {
+      loseNextWriteResponse = false;
+      throw new BlobPreconditionFailedError();
+    }
   }
 } });
 
@@ -66,7 +71,9 @@ const send = (method, cookie, body, start = day, requestOrigin = origin) => api.
   ...(body ? { body: JSON.stringify(body) } : {})
 }));
 const session = async () => (await send('GET')).headers.get('set-cookie').split(';')[0];
-const bookings = async (cookie, start) => (await (await send('GET', cookie, null, start)).json()).bookings;
+const readWeek = async (cookie, start) => (await send('GET', cookie, null, start)).json();
+const bookings = async (cookie, start) => (await readWeek(cookie, start)).bookings;
+const viewWeek = async (cookie, start = day) => send('POST', cookie, { action: 'view-week', start });
 const [a, b] = await Promise.all([session(), session()]);
 const owner = createHash('sha256').update(a.split('=')[1]).digest('hex');
 const legacy = { id: randomUUID(), owner, day, start_min: 510, end_min: 540, name: 'QA' };
@@ -79,8 +86,16 @@ assert.deepEqual(await bookings(a), [visibleLegacy]);
 assert.equal(files.has(schedulePath), false);
 
 const slot = { name: '  Máire O’Connor  ', day, start: 705, end: 720 };
-const attempts = await Promise.all([send('POST', a, slot), send('POST', b, slot)]);
+const attempts = await Promise.all([
+  send('POST', a, { ...slot, view: day }), send('POST', b, { ...slot, view: day })
+]);
 assert.deepEqual(attempts.map(response => response.status).sort(), [201, 409]);
+const conflict = await attempts.find(response => response.status === 409).json();
+assert.equal(conflict.code, 'overlap');
+assert.equal(conflict.schedule.bookings.find(booking => booking.start_min === slot.start).name, 'Máire O’Connor');
+assert.equal(conflict.clicks.count, 2);
+assert.equal((await readWeek(a)).clicks.count, 2);
+assert.deepEqual((await readWeek(b)).history, []);
 const winner = attempts[0].status === 201 ? a : b;
 const other = winner === a ? b : a;
 const id = (await attempts.find(response => response.status === 201).json()).id;
@@ -118,7 +133,22 @@ if (contest[0].status === 409) {
 assert.equal((await bookings(winner)).some(booking => booking.id === id), false);
 assert.deepEqual(await bookings(winner, nextWeek),
   [{ id, day: nextWeek, start_min: 810, end_min: 840, name: 'Máire O’Connor', mine: true }]);
-assert.equal((await send('PATCH', winner, move)).status, 409);
+const originalHistory = (await readWeek(a)).history;
+const movedHistory = (await readWeek(b, nextWeek)).history;
+assert.equal(originalHistory.length, 1);
+assert.ok(movedHistory.some(event => JSON.stringify(event) === JSON.stringify(originalHistory[0])));
+assert.deepEqual({ ...originalHistory[0], changedAt: undefined }, {
+  type: 'rescheduled', changedAt: undefined,
+  before: { day, start_min: 705, end_min: 720, name: 'Máire O’Connor' },
+  after: { day: nextWeek, start_min: 810, end_min: 840, name: 'Máire O’Connor' }
+});
+assert.deepEqual((await readWeek(b, unrelatedWeek)).history, []);
+const stale = await send('PATCH', winner, { ...move, view: nextWeek });
+assert.equal(stale.status, 409);
+const staleResult = await stale.json();
+assert.equal(staleResult.code, 'stale-booking');
+assert.deepEqual(staleResult.schedule.bookings, await bookings(winner, day));
+assert.deepEqual(staleResult.schedule.history, originalHistory);
 assert.equal((await send('DELETE', winner, { id, ...previous })).status, 409);
 
 const movedSlot = { day: nextWeek, start: 810, end: 840 };
@@ -133,13 +163,37 @@ assert.deepEqual(await bookings(a), [visibleLegacy]);
 const oldName = { day, start: 510, end: 540, name: 'QA' };
 const rename = { id: legacy.id, day, start: 510, end: 540, name: '  Quality Check  ', previous: oldName };
 assert.equal((await send('PATCH', a, { ...rename, name: '123' })).status, 400);
+const beforeRenameHistory = (await readWeek(b)).history;
 const renamed = await send('PATCH', b, rename);
 assert.equal(renamed.status, 200);
-assert.deepEqual(await renamed.json(), { id: legacy.id, name: 'Quality Check' });
+const { clicks: renameClicks, ...renameResult } = await renamed.json();
+assert.deepEqual(renameResult, { id: legacy.id, name: 'Quality Check' });
+assert.ok(renameClicks.count > 2);
+assert.deepEqual((await readWeek(b)).history, beforeRenameHistory);
 assert.deepEqual(await bookings(a), [{ ...visibleLegacy, name: 'Quality Check' }]);
 assert.deepEqual(await bookings(b), [{ ...visibleLegacy, name: 'Quality Check', mine: false }]);
 assert.equal((await send('PATCH', a, { ...rename, name: 'Stale edit' })).status, 409);
 assert.equal((await send('DELETE', a, { id: legacy.id, day })).status, 200);
 assert.deepEqual(await bookings(a), []);
 assert.deepEqual(JSON.parse(files.get(legacyPath(day)).data), [legacy]);
-console.log('Passed legacy migration, names, public editing, cancellation, and atomic moves with concurrent conflicts.');
+const cancelledHistory = (await readWeek(b)).history;
+assert.equal(cancelledHistory.length, beforeRenameHistory.length + 1);
+assert.equal(cancelledHistory[0].type, 'cancelled');
+assert.deepEqual(cancelledHistory[0].before, { day, start_min: 510, end_min: 540, name: 'Quality Check' });
+assert.ok(!Number.isNaN(Date.parse(cancelledHistory[0].changedAt)));
+
+let now = Date.parse('2025-05-11T15:59:59Z');
+const clock = mock.method(Date, 'now', () => now);
+const opened = await viewWeek(null, nextWeek);
+assert.equal(opened.status, 200);
+assert.ok(opened.headers.get('set-cookie')?.startsWith('__Host-l105='));
+assert.deepEqual((await opened.json()).clicks, { week: '2025-05-05', count: 1 });
+assert.deepEqual((await readWeek(b, unrelatedWeek)).clicks, { week: '2025-05-05', count: 1 });
+loseNextWriteResponse = true;
+assert.deepEqual((await (await viewWeek(a)).json()).clicks, { week: '2025-05-05', count: 2 });
+now += 1000;
+assert.deepEqual((await readWeek(b)).clicks, { week: '2025-05-12', count: 0 });
+assert.deepEqual((await (await viewWeek(a, nextWeek)).json()).clicks, { week: '2025-05-12', count: 1 });
+assert.deepEqual((await readWeek(b)).history, cancelledHistory);
+clock.mock.restore();
+console.log('Passed booking, history, shared click count, retries, and Hong Kong week rollover checks.');

@@ -35,7 +35,9 @@ let dragMode = false;
 let releaseClickPending = false;
 let currentBooking;
 let dialogMode;
+let staleDialog = false;
 let savedNames = readNames();
+let weeklyClicks;
 
 function el(tag, text, className) {
   const element = document.createElement(tag);
@@ -61,17 +63,104 @@ async function api(method, body, start = week) {
   const path = '/api/bookings' + (method === 'GET' ? '?start=' + encodeURIComponent(start) : '');
   const response = await fetch(path, options);
   const result = await response.json().catch(() => null);
-  if (!response.ok) throw Error(result?.message || 'Could not update the schedule. Please try again.');
+  if (result?.clicks) showClickCount(result.clicks);
+  if (!response.ok) {
+    throw Object.assign(Error(result?.message || 'Could not update the schedule. Please try again.'), {
+      code: result?.code, schedule: result?.schedule
+    });
+  }
 
-  const confirmed = method === 'GET' ? Array.isArray(result?.bookings)
+  const isWeekRead = method === 'GET' || body?.action === 'view-week';
+  const confirmed = isWeekRead ? Array.isArray(result?.bookings)
     : method === 'DELETE' ? result?.cancelled === true
     : method === 'PATCH' ? result?.id === body.id && (body.name === undefined || result.name === body.name)
     : typeof result?.id === 'string' && result.id.length > 0;
   if (!confirmed) {
-    throw Error(method === 'GET' ? 'Could not read the schedule. Please try again.'
+    throw Error(isWeekRead ? 'Could not read the schedule. Please try again.'
       : 'Could not confirm the change. Refresh the calendar before trying again.');
   }
   return result;
+}
+
+function showClickCount(clicks) {
+  if (clicks && (!weeklyClicks || clicks.week > weeklyClicks.week ||
+      (clicks.week === weeklyClicks.week && clicks.count >= weeklyClicks.count))) {
+    weeklyClicks = clicks;
+  }
+  const count = weeklyClicks?.week >= monday(today()) ? weeklyClicks.count : 0;
+  const counter = $('weekly-clicks');
+  const text = count + '/200 clicks per week';
+  if (counter.textContent !== text) counter.textContent = text;
+}
+
+function historyLine(booking) {
+  return summary(booking.day, booking.start_min, booking.end_min);
+}
+
+function renderHistory(events) {
+  const history = $('week-history');
+  if (!history) return;
+  if (!events.length) {
+    history.replaceChildren(el('p', 'No cancellations or reschedules recorded for this week.', 'muted'));
+    return;
+  }
+  const list = el('ul', undefined, 'history-list');
+  for (const event of events) {
+    const item = el('li');
+    const rescheduled = event.type === 'rescheduled';
+    const title = el('strong', (rescheduled ? 'Rescheduled' : 'Cancelled') + ' · ' + event.before.name);
+    const times = historyLine(event.before) + (rescheduled ? ' → ' + historyLine(event.after) : '');
+    const changed = new Intl.DateTimeFormat('en-HK', {
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Hong_Kong'
+    }).format(new Date(event.changedAt));
+    const timestamp = el('time', 'Changed ' + changed + ' HKT', 'muted');
+    timestamp.dateTime = event.changedAt;
+    item.append(title, el('p', times), timestamp);
+    list.append(item);
+  }
+  history.replaceChildren(list);
+}
+
+function renderHoodTime(bookings) {
+  const totals = $('week-totals');
+  if (!totals) return;
+  const byName = new Map();
+  for (const { name, start_min, end_min } of bookings) {
+    const key = name.trim().normalize('NFC').toLowerCase();
+    const person = byName.get(key) ?? { name, minutes: 0 };
+    person.minutes += end_min - start_min;
+    byName.set(key, person);
+  }
+  if (!byName.size) {
+    totals.replaceChildren(el('p', 'No scheduled hood time this week.', 'muted'));
+    return;
+  }
+  const table = el('table', undefined, 'hood-totals');
+  const head = table.createTHead().insertRow();
+  for (const heading of ['Booking name', 'Time']) {
+    const cell = el('th', heading);
+    cell.scope = 'col';
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const { name, minutes } of [...byName.values()].sort((a,b) => b.minutes - a.minutes || a.name.localeCompare(b.name))) {
+    const row = body.insertRow();
+    row.insertCell().textContent = name;
+    row.insertCell().textContent = Math.floor(minutes / 60) + ' h ' + String(minutes % 60).padStart(2, '0') + ' min';
+  }
+  totals.replaceChildren(table);
+}
+
+function showWeekLabel(requested) {
+  $('week').textContent = formatDate(requested, { day: 'numeric', month: 'short' }) +
+    ' to ' + formatDate(addDays(requested, 6), { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function acceptWeek(requested, result) {
+  showWeekLabel(requested);
+  displayWeek(requested, result.bookings);
+  renderHistory(result.history ?? []);
+  ready = true;
 }
 
 function displayWeek(requested, bookings) {
@@ -84,6 +173,7 @@ function displayWeek(requested, bookings) {
   renderedWeek = requested;
   renderedSignature = signature;
   weekBookings = bookings;
+  renderHoodTime(bookings);
   if (focusedBooking) {
     const button = [...days.querySelectorAll('[data-booking-id]')]
       .find(button => button.dataset.bookingId === focusedBooking);
@@ -91,7 +181,7 @@ function displayWeek(requested, bookings) {
   }
 }
 
-async function load(mutationMessage = '') {
+async function load({ counted = true, mutationMessage = '' } = {}) {
   if (drag || dialog.open || (busy && !mutationMessage)) return;
   const version = ++requestVersion;
   const requested = week;
@@ -101,30 +191,36 @@ async function load(mutationMessage = '') {
     renderedWeek = undefined;
     weekBookings = [];
     $('new').disabled = true;
-    $('week').textContent = formatDate(requested, { day: 'numeric', month: 'short' }) +
-      ' to ' + formatDate(addDays(requested, 6), { day: 'numeric', month: 'short', year: 'numeric' });
+    showWeekLabel(requested);
     $('day-picker')?.replaceChildren();
     days.replaceChildren(el('p', 'Loading bookings…', 'loading'));
+    $('week-history')?.replaceChildren(el('p', 'Loading history…', 'muted'));
+    $('week-totals')?.replaceChildren(el('p', 'Loading weekly totals…', 'muted'));
   }
   days.setAttribute('aria-busy', 'true');
+  $('refresh').disabled = true;
   try {
-    const read = () => api('GET', null, requested);
+    const read = () => counted ? api('POST', { action: 'view-week', start: requested }) : api('GET', null, requested);
     // Serialise initial requests from two tabs so a newly issued owner cookie is shared.
     const result = !ready && navigator.locks ? await navigator.locks.request('l105-booking-session', read) : await read();
     if (version !== requestVersion || drag || dialog.open || (busy && !mutationMessage)) return;
 
-    displayWeek(requested, result.bookings);
-    ready = true;
+    acceptWeek(requested, result);
     if (refreshNotice !== undefined) status(refreshNotice);
   } catch (error) {
     if (version !== requestVersion) return;
-    if (!ready) days.replaceChildren(el('p', 'Could not load bookings. Use the week controls to retry.', 'loading error'));
+    if (!ready) {
+      days.replaceChildren(el('p', 'Could not load bookings. Select Refresh to retry.', 'loading error'));
+      $('week-history')?.replaceChildren(el('p', 'History is unavailable.', 'muted'));
+      $('week-totals')?.replaceChildren(el('p', 'Weekly totals are unavailable.', 'muted'));
+    }
     const confirmed = mutationMessage || refreshNotice || '';
     status(confirmed ? confirmed + ' Could not refresh the calendar.' : error.message, true);
     refreshNotice = confirmed;
   } finally {
     if (version === requestVersion) {
       days.setAttribute('aria-busy', 'false');
+      $('refresh').disabled = false;
       $('new').disabled = !canCreate();
     }
   }
@@ -134,7 +230,10 @@ function showWeek(day) {
   if (busy) return;
   week = monday(day);
   activeDay = day;
-  if (timelineView && renderedWeek === week) selectDay(day);
+  if (ready && renderedWeek === week) {
+    if (timelineView) selectDay(day);
+    return;
+  }
   status('');
   return load();
 }
@@ -142,6 +241,7 @@ function showWeek(day) {
 $('prev').onclick = () => showWeek(addDays(week, -7));
 $('next').onclick = () => showWeek(addDays(week, 7));
 $('now').onclick = () => showWeek(today());
+$('refresh').onclick = () => load();
 
 function colorBooking(button, name) {
   const normalized = name.normalize('NFKC').trim().toUpperCase();
@@ -226,6 +326,7 @@ function refreshCurrentTime() {
 }
 
 function tickCurrentTime() {
+  showClickCount();
   refreshCurrentTime();
   setTimeout(tickCurrentTime, 60000 - Date.now() % 60000);
 }
@@ -513,6 +614,7 @@ function snapshot(booking) {
 
 function setDialog(mode, description) {
   dialogMode = mode;
+  staleDialog = false;
   const create = mode === 'create';
   const edit = mode === 'edit';
   const rename = mode === 'rename';
@@ -538,6 +640,7 @@ function setDialog(mode, description) {
   $('cancel').hidden = $('edit').hidden;
   $('rename').hidden = $('edit').hidden;
   $('submit').hidden = view;
+  $('submit').disabled = false;
   $('submit').textContent = { create: 'Book hood', edit: 'Save new time', rename: 'Save name', cancel: 'Yes, cancel booking' }[mode] || '';
   $('submit').className = cancel ? 'danger' : 'primary';
   $('dismiss').textContent = cancel ? 'Keep booking' : 'Close';
@@ -583,15 +686,14 @@ $('cancel').onclick = () => {
   setDialog('cancel', currentBooking.name + '\n' + summary(slot.day, slot.start, slot.end));
 };
 $('dismiss').onclick = () => {
-  if (dialogMode === 'cancel') openBooking(currentBooking);
+  if (dialogMode === 'cancel' && !staleDialog) openBooking(currentBooking);
   else dialog.close();
 };
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
-dialog.addEventListener('close', () => { if (!busy) load(); });
 
 form.onsubmit = async event => {
   event.preventDefault();
-  if (busy || dialogMode === 'view') return;
+  if (busy || staleDialog || dialogMode === 'view') return;
 
   const isCancel = dialogMode === 'cancel';
   const isCreate = dialogMode === 'create';
@@ -602,8 +704,10 @@ form.onsubmit = async event => {
     { day: $('date').value, start: Number($('start').value), end: Number($('end').value) };
   const name = hasName ? ((isCreate && $('saved-name').value) || $('custom-name').value).trim().normalize('NFC') : '';
   const method = isCancel ? 'DELETE' : isCreate ? 'POST' : 'PATCH';
+  const resultWeek = monday(slot.day);
   const payload = {
     ...slot,
+    view: resultWeek,
     ...(!isCreate ? { id: currentBooking.id } : {}),
     ...(method === 'PATCH' ? { previous: { ...original, name: currentBooking.name } } : {}),
     ...(hasName ? { name } : {})
@@ -622,18 +726,22 @@ form.onsubmit = async event => {
     if (hasName) rememberName(name);
     dialog.close();
 
-    if (renderedWeek === monday(slot.day)) {
-      if (isCancel) displayWeek(renderedWeek, weekBookings.filter(booking => booking.id !== payload.id));
-      if (isRename) displayWeek(renderedWeek, weekBookings.map(booking => booking.id === payload.id ? { ...booking, name } : booking));
-    }
     if (!isCancel && !isRename) {
-      week = monday(slot.day);
+      week = resultWeek;
       activeDay = slot.day;
     }
     const message = isCancel ? 'Booking cancelled.' : isRename ? 'Booking name changed to ' + name + '.'
       : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') + summary(slot.day, slot.start, slot.end);
     status(message);
-    await load(message);
+    if (Array.isArray(result.schedule?.bookings)) {
+      acceptWeek(resultWeek, result.schedule);
+    } else {
+      if (renderedWeek === resultWeek) {
+        if (isCancel) displayWeek(renderedWeek, weekBookings.filter(booking => booking.id !== payload.id));
+        if (isRename) displayWeek(renderedWeek, weekBookings.map(booking => booking.id === payload.id ? { ...booking, name } : booking));
+      }
+      await load({ counted: false, mutationMessage: message });
+    }
     if (!isCancel && !isRename && timelineView) {
       const scroll = days.querySelector('.timeline-scroll');
       if (scroll) {
@@ -644,22 +752,35 @@ form.onsubmit = async event => {
       }
     }
   } catch (error) {
+    if (error.code === 'overlap' && Array.isArray(error.schedule?.bookings)) {
+      week = resultWeek;
+      activeDay = slot.day;
+      acceptWeek(resultWeek, error.schedule);
+      if (timelineView) jumpToMinute(Math.max(0, slot.start - 30));
+    }
+    if (error.code === 'stale-booking' && Array.isArray(error.schedule?.bookings)) {
+      week = monday(original.day);
+      activeDay = original.day;
+      acceptWeek(week, error.schedule);
+      staleDialog = true;
+      $('dismiss').textContent = 'Close';
+      $('dismiss').focus();
+    }
     feedback.className = 'error';
     feedback.textContent = error.message;
   } finally {
     busy = false;
-    $('submit').disabled = false;
+    $('submit').disabled = staleDialog;
     $('dismiss').disabled = false;
+    $('new').disabled = !canCreate();
   }
 };
 
 load();
-if (timelineView) tickCurrentTime();
-window.addEventListener('online', () => load());
-setInterval(() => { if (!document.hidden) load(); }, 30000);
+tickCurrentTime();
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    showClickCount();
     refreshCurrentTime();
-    load();
   }
 });

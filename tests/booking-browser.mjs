@@ -172,11 +172,22 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     await button(owner, 'Reschedule').click();
     await owner.getByLabel('Date', { exact: true }).fill(nextMonday);
     await owner.getByRole('button', { name: 'Save new time' }).click();
-    await owner.getByRole('alert').filter({ hasText: 'overlaps' }).waitFor();
+    await owner.getByRole('alert').filter({ hasText: 'This slot was just booked' }).waitFor();
     await owner.getByLabel('Date', { exact: true }).fill(followingMonday);
     await button(owner, 'Save new time').click();
     await notice(owner, 'Booking rescheduled.');
     await track(owner, followingMonday).locator('.booking.mine').waitFor();
+    const history = owner.getByRole('region', { name: 'Weekly change history' });
+    const totals = owner.getByRole('region', { name: 'Scheduled hood time' });
+    const moveEntry = history.getByRole('listitem').filter({ hasText: 'Rescheduled · Máire Test' });
+    await moveEntry.waitFor();
+    assert.match(await moveEntry.innerText(), /09:00–10:00 HKT → .*09:00–10:00 HKT/);
+    await totals.getByRole('row', { name: 'Máire Test 1 h 00 min' }).waitFor();
+    await button(owner, 'Previous week').click();
+    await moveEntry.waitFor();
+    assert.equal(await totals.getByText('Máire Test').count(), 0);
+    await button(owner, 'Next week').click();
+    await owned.waitFor();
 
     await (await openCancellation(owner, owned)).waitFor();
     await button(owner, 'Keep booking').click();
@@ -202,7 +213,9 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
       status: 503, json: { message: 'Simulated refresh failure' }
     }));
     await cancelButton.click();
-    await notice(owner, 'Booking cancelled. Could not refresh the calendar.');
+    await notice(owner, 'Booking cancelled.');
+    await history.getByText('Cancelled · Máire Test', { exact: true }).waitFor();
+    await totals.getByText('No scheduled hood time this week.', { exact: true }).waitFor();
     await owned.waitFor({ state: 'detached' });
     await owner.unroute('**/api/bookings?start=*');
     await owner.getByRole('button', { name: 'This week' }).click();
@@ -268,7 +281,7 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
 }
 
 for (const path of ['/timetable', '/']) {
-  test('week navigation waits for matching data and recovers after disconnect on ' + path, async t => {
+  test('week navigation waits for matching data and recovers with manual refresh on ' + path, async t => {
     const url = await fixture(t);
     const browser = await chromium.launch();
     t.after(() => browser.close());
@@ -285,10 +298,13 @@ for (const path of ['/timetable', '/']) {
     }
     let release;
     const hold = new Promise(resolve => { release = resolve; });
-    await page.route('**/api/bookings?start=' + followingMonday, async route => {
+    const offlineWeek = async route => {
+      const request = route.request();
+      if (request.method() !== 'POST' || request.postDataJSON()?.start !== followingMonday) return route.fallback();
       await hold;
       await route.fulfill({ status: 503, json: { message: 'Offline week' } });
-    });
+    };
+    await page.route('**/api/bookings', offlineWeek);
     await button(page, 'Next week').click();
     await page.getByText('Loading bookings…', { exact: true }).waitFor();
     assert.notEqual(await page.locator('#week').textContent(), previousLabel);
@@ -297,8 +313,8 @@ for (const path of ['/timetable', '/']) {
     release();
     await notice(page, 'Offline week');
     assert.equal(await newBooking.isDisabled(), true);
-    await page.unroute('**/api/bookings?start=' + followingMonday);
-    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.unroute('**/api/bookings', offlineWeek);
+    await button(page, 'Refresh').click();
     await newBooking.click();
     assert.equal(await page.locator('#date').inputValue(), followingMonday);
     assert.equal(await page.locator('#status').isVisible(), false);
@@ -360,4 +376,66 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
   await page.getByRole('link', { name: 'List view' }).click();
   await page.getByRole('link', { name: 'Timetable view' }).click();
   assert.equal(page.url(), url + '/timetable');
+});
+
+
+test('two browsers share the click counter and an overlapping save refreshes without polling', async t => {
+  const url = await fixture(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const first = await browser.newPage({ ignoreHTTPSErrors: true });
+  const second = await browser.newPage({ ignoreHTTPSErrors: true });
+  await second.clock.install();
+  const requests = [];
+  second.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/bookings') requests.push(request.method());
+  });
+  await showNextWeek(first, url);
+  await showNextWeek(second, url);
+  const count = async expected => {
+    await second.getByText(expected + '/200 clicks per week', { exact: true }).waitFor();
+  };
+  await count(4);
+
+  for (const [page, name] of [[first, 'First browser'], [second, 'Second browser']]) {
+    await button(page, 'New booking').click();
+    await page.getByLabel('Date', { exact: true }).fill(nextTuesday);
+    await page.getByLabel('Start (HKT)').selectOption('540');
+    await page.getByLabel('End (HKT)').selectOption('600');
+    await page.getByLabel('Name on the calendar').fill(name);
+  }
+  assert.deepEqual(requests, ['POST', 'POST']);
+  await button(first, 'Book hood').click();
+  await notice(first, 'Booking confirmed.');
+  await button(second, 'Book hood').click();
+  await second.getByRole('alert').filter({ hasText: 'This slot was just booked' }).waitFor();
+  assert.equal(await second.getByLabel('Name on the calendar').inputValue(), 'Second browser');
+  assert.equal(await second.getByLabel('Start (HKT)').inputValue(), '540');
+  await track(second, nextTuesday).getByText('First browser', { exact: true }).waitFor();
+  await count(6);
+  await button(second, 'Close').click();
+
+  await second.clock.fastForward(120000);
+  await second.evaluate(() => {
+    window.dispatchEvent(new Event('online'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await button(second, '09:00').click();
+  assert.deepEqual(requests, ['POST', 'POST', 'POST']);
+  await count(6);
+
+  const staleCancel = await openCancellation(second, button(second, /First browser/));
+  const confirmedCancel = await openCancellation(first, button(first, /First browser/));
+  await confirmedCancel.click();
+  await notice(first, 'Booking cancelled.');
+  await staleCancel.click();
+  await second.getByRole('alert').filter({ hasText: 'already been cancelled' }).waitFor();
+  assert.equal(await staleCancel.isDisabled(), true);
+  await button(second, 'Close').click();
+  await second.getByText('Cancelled · First browser', { exact: true }).waitFor();
+  assert.equal(await track(second, nextTuesday).getByText('First browser', { exact: true }).count(), 0);
+  await count(8);
+  await button(second, 'Refresh').click();
+  await count(9);
+  assert.deepEqual(requests, ['POST', 'POST', 'POST', 'DELETE', 'POST']);
 });

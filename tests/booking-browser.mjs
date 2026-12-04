@@ -239,3 +239,39 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     assert.deepEqual(clientErrors, []);
   });
 }
+
+for (const path of ['/timeline', '/']) {
+  test('week navigation waits for matching data and recovers after disconnect on ' + path, async t => {
+    const url = await fixture(t);
+    const browser = await chromium.launch();
+    t.after(() => browser.close());
+    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    await showNextWeek(page, url, path);
+    const newBooking = button(page, 'New booking');
+    await button(page, /Sample member/).waitFor({ state: 'attached' });
+    const previousLabel = await page.locator('#week').textContent();
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    await page.route('**/api/bookings?start=' + followingMonday, async route => {
+      await hold;
+      await route.fulfill({ status: 503, json: { message: 'Offline week' } });
+    });
+    await button(page, 'Next week').click();
+    await page.getByText('Loading bookings…', { exact: true }).waitFor();
+    assert.notEqual(await page.locator('#week').textContent(), previousLabel);
+    assert.equal(await newBooking.isDisabled(), true);
+    assert.equal(await page.locator('#days [data-booking-id], #day-picker button').count(), 0);
+    release();
+    await notice(page, 'Offline week');
+    assert.equal(await newBooking.isDisabled(), true);
+    await page.unroute('**/api/bookings?start=' + followingMonday);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await newBooking.click();
+    assert.equal(await page.locator('#date').inputValue(), followingMonday);
+    assert.equal(await page.locator('#status').isVisible(), false);
+    await button(page, 'Close').click();
+    await button(page, 'Previous week').click();
+    await button(page, /Sample member/).waitFor({ state: 'attached' });
+    assert.equal(await page.locator('#week').textContent(), previousLabel);
+  });
+}

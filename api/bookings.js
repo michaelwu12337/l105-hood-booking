@@ -120,10 +120,19 @@ function ownedBooking(entries, id, owner, previous) {
   if (!booking) throw new BookingError(404, 'Open the browser profile used to make this booking, or check whether it was cancelled.');
   if (booking.day !== previous.day ||
       (previous.start !== undefined && booking.start_min !== previous.start) ||
-      (previous.end !== undefined && booking.end_min !== previous.end)) {
+      (previous.end !== undefined && booking.end_min !== previous.end) ||
+      (previous.name !== undefined && booking.name !== previous.name)) {
     throw new BookingError(409, 'This booking changed. Close this window and open the booking again.');
   }
   return booking;
+}
+
+function bookingName(value) {
+  const name = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (name.length > 60 || !/\p{L}/u.test(name) || /\p{Cc}/u.test(name)) {
+    throw new BookingError(400, 'Enter a name of up to 60 characters.');
+  }
+  return name;
 }
 
 async function handle(request) {
@@ -164,25 +173,27 @@ async function handle(request) {
     return json({ cancelled: true });
   }
 
-  validateTime(day, start, end);
   if (request.method === 'PATCH') {
     const { previous } = body;
     if (typeof id !== 'string' || !validDay(previous?.day) ||
         !Number.isInteger(previous.start) || !Number.isInteger(previous.end)) {
-      throw new BookingError(400, 'Choose a booking to reschedule.');
+      throw new BookingError(400, 'Choose a booking to update.');
     }
+    const name = body.name === undefined ? undefined : bookingName(body.name);
+    const renameOnly = name !== undefined && day === previous.day && start === previous.start && end === previous.end;
+    if (!renameOnly) validateTime(day, start, end);
+
     await changeSchedule(entries => {
       const booking = ownedBooking(entries, id, owner, previous);
-      checkAvailability(entries, day, start, end, id);
-      return entries.map(b => b === booking ? { ...b, day, start_min: start, end_min: end } : b);
+      if (!renameOnly) checkAvailability(entries, day, start, end, id);
+      const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }) };
+      return entries.map(b => b === booking ? updated : b);
     });
-    return json({ id });
+    return json(name === undefined ? { id } : { id, name });
   }
 
-  const name = typeof body.name === 'string' ? body.name.trim().normalize('NFC') : '';
-  if (name.length > 60 || !/\p{L}/u.test(name) || /\p{Cc}/u.test(name)) {
-    throw new BookingError(400, 'Enter a name of up to 60 characters.');
-  }
+  validateTime(day, start, end);
+  const name = bookingName(body.name);
   const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end };
   await changeSchedule(entries => {
     checkAvailability(entries, day, start, end);

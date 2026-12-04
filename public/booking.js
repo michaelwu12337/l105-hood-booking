@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const dialog = $('booking-dialog');
 const form = $('booking-form');
 const days = $('days');
-const timelineView = document.body.dataset.view === 'timeline';
+const timelineView = document.body.dataset.view === 'timetable';
 const dayMs = 86400000;
 const dayMinutes = 1440;
 const step = 15;
@@ -13,6 +13,7 @@ const namesKey = 'l105-booking-names';
 
 const hktNow = () => new Date(Date.now() + 8 * 3600000).toISOString();
 const today = () => hktNow().slice(0, 10);
+const minuteOfDay = stamp => +stamp.slice(11, 13) * 60 + +stamp.slice(14, 16);
 const addDays = (day, count) => new Date(Date.parse(day) + count * dayMs).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day).getUTCDay() + 6) % 7));
 const time = minute => [Math.floor(minute / 60), minute % 60].map(n => String(n).padStart(2, '0')).join(':');
@@ -64,7 +65,7 @@ async function api(method, body, start = week) {
 
   const confirmed = method === 'GET' ? Array.isArray(result?.bookings)
     : method === 'DELETE' ? result?.cancelled === true
-    : method === 'PATCH' ? result?.id === body.id
+    : method === 'PATCH' ? result?.id === body.id && (body.name === undefined || result.name === body.name)
     : typeof result?.id === 'string' && result.id.length > 0;
   if (!confirmed) {
     throw Error(method === 'GET' ? 'Could not read the schedule. Please try again.'
@@ -135,7 +136,7 @@ function showWeek(day) {
   activeDay = day;
   if (timelineView && renderedWeek === week) selectDay(day);
   status('');
-  load();
+  return load();
 }
 
 $('prev').onclick = () => showWeek(addDays(week, -7));
@@ -199,6 +200,34 @@ function selectDay(day) {
     element.classList.toggle('active', selected);
     if (element.parentElement.id === 'day-picker') element.setAttribute('aria-pressed', String(selected));
   }
+  refreshCurrentTime();
+}
+
+function refreshCurrentTime() {
+  const marker = $('current-time');
+  if (!marker) return;
+  const stamp = hktNow();
+  const day = stamp.slice(0, 10);
+  const tracks = marker.parentElement.querySelectorAll('.timeline-track');
+  marker.hidden = ![...tracks].some(track => track.dataset.day === day);
+  marker.classList.toggle('on-active-day', activeDay === day);
+  marker.style.top = minuteOfDay(stamp) / dayMinutes * 100 + '%';
+  const label = marker.firstElementChild;
+  label.textContent = stamp.slice(11, 16);
+  label.dateTime = stamp.slice(0, 16) + '+08:00';
+  label.setAttribute('aria-label', 'Current Hong Kong time ' + label.textContent);
+  for (const track of tracks) {
+    track.classList.toggle('today', track.dataset.day === day);
+    track.classList.toggle('bookable', track.dataset.day >= day);
+  }
+  for (const heading of days.querySelectorAll('.timeline-head .day')) {
+    heading.classList.toggle('today', heading.dataset.day === day);
+  }
+}
+
+function tickCurrentTime() {
+  refreshCurrentTime();
+  setTimeout(tickCurrentTime, 60000 - Date.now() % 60000);
 }
 
 function setDragMode(enabled) {
@@ -211,7 +240,7 @@ function renderTimeline(current, bookings) {
   const oldScroll = days.querySelector('.timeline-scroll')?.scrollTop ?? timelineScrollTop;
   const scroll = el('div', undefined, 'timeline-scroll');
   scroll.tabIndex = 0;
-  scroll.setAttribute('aria-label', 'Weekly booking timeline, scroll down for later times');
+  scroll.setAttribute('aria-label', 'Weekly booking timetable, scroll down for later times');
   const head = el('div', undefined, 'timeline-head');
   const grid = el('div', undefined, 'timeline-grid');
   const hours = el('div', undefined, 'hours');
@@ -249,6 +278,11 @@ function renderTimeline(current, bookings) {
     track.addEventListener('pointerdown', event => startDrag(event, scroll, track, day, daySlots));
     grid.append(track);
   }
+  const marker = el('div');
+  marker.id = 'current-time';
+  marker.hidden = true;
+  marker.append(el('time'));
+  grid.append(marker);
   scroll.append(head, grid);
   $('day-picker').replaceChildren(dayButtons);
   days.replaceChildren(scroll);
@@ -257,12 +291,20 @@ function renderTimeline(current, bookings) {
   scroll.scrollTop = oldScroll ?? grid.offsetHeight / 3;
 }
 
-for (const button of document.querySelectorAll('[data-hour]')) {
-  button.onclick = () => {
-    const grid = days.querySelector('.timeline-grid');
-    if (grid) grid.parentElement.scrollTop = grid.offsetHeight * Number(button.dataset.hour) / 24;
-  };
+function jumpToMinute(minute) {
+  const grid = days.querySelector('.timeline-grid');
+  if (grid) grid.parentElement.scrollTop = grid.offsetHeight * minute / dayMinutes;
 }
+
+for (const button of document.querySelectorAll('[data-hour]')) {
+  button.onclick = () => jumpToMinute(Number(button.dataset.hour) * 60);
+}
+$('jump-current')?.addEventListener('click', async () => {
+  if (busy) return;
+  const day = today();
+  await showWeek(day);
+  if (renderedWeek === monday(day)) jumpToMinute(Math.max(0, minuteOfDay(hktNow()) - 30));
+});
 $('touch-select')?.addEventListener('click', () => setDragMode(!dragMode));
 
 if (timelineView && matchMedia('(any-pointer: coarse)').matches) {
@@ -271,7 +313,7 @@ if (timelineView && matchMedia('(any-pointer: coarse)').matches) {
 
 function slotIssue(day, start, end, bookings) {
   const now = hktNow();
-  const minute = +now.slice(11, 13) * 60 + +now.slice(14, 16);
+  const minute = minuteOfDay(now);
   if (day < now.slice(0, 10) || (day === now.slice(0, 10) && start < minute)) {
     return 'Choose a start time that hasn’t passed.';
   }
@@ -455,7 +497,7 @@ function setTimes({ day, start, end }) {
 function defaultSlot() {
   const day = activeDay < today() ? today() : activeDay;
   const now = hktNow();
-  const next = Math.ceil((+now.slice(11, 13) * 60 + +now.slice(14, 16)) / step) * step;
+  const next = Math.ceil(minuteOfDay(now) / step) * step;
   if (day === today() && next >= dayMinutes) return { day: addDays(day, 1), start: 540, end: 600 };
   const start = day === today() ? Math.max(540, next) : 540;
   return { day, start, end: Math.min(dayMinutes, start + 60) };
@@ -473,28 +515,38 @@ function setDialog(mode, description) {
   dialogMode = mode;
   const create = mode === 'create';
   const edit = mode === 'edit';
+  const rename = mode === 'rename';
   const view = mode === 'view';
   const cancel = mode === 'cancel';
   $('dialog-title').textContent = {
-    create: 'Confirm booking', edit: 'Reschedule booking', view: 'Booking details', cancel: 'Cancel this booking?'
+    create: 'Confirm booking', edit: 'Reschedule booking', rename: 'Change booking name',
+    view: 'Booking details', cancel: 'Cancel this booking?'
   }[mode];
   $('dialog-summary').textContent = description;
   $('dialog-error').textContent = '';
-  $('name-fields').hidden = !create;
+  $('name-fields').hidden = !(create || rename);
   $('saved-name').disabled = !create;
-  $('custom-name').disabled = !create;
+  $('custom-name').disabled = !(create || rename);
+  if (rename) {
+    $('saved-name').parentElement.hidden = true;
+    $('custom-name-field').hidden = false;
+    $('custom-name').required = true;
+  }
   $('time-fields').hidden = !(create || edit);
   for (const id of ['date', 'start', 'end']) $(id).disabled = !(create || edit);
   $('edit').hidden = !(view && currentBooking?.mine);
   $('cancel').hidden = $('edit').hidden;
+  $('rename').hidden = $('edit').hidden;
   $('submit').hidden = view;
-  $('submit').textContent = create ? 'Book hood' : edit ? 'Save new time' : 'Yes, cancel booking';
+  $('submit').textContent = { create: 'Book hood', edit: 'Save new time', rename: 'Save name', cancel: 'Yes, cancel booking' }[mode] || '';
   $('submit').className = cancel ? 'danger' : 'primary';
   $('dismiss').textContent = cancel ? 'Keep booking' : 'Close';
   if (!dialog.open) dialog.showModal();
 
-  const focus = create ? (savedNames.length ? $('saved-name') : $('custom-name')) : edit ? $('date') : $('dismiss');
+  const focus = create ? (savedNames.length ? $('saved-name') : $('custom-name'))
+    : rename ? $('custom-name') : edit ? $('date') : $('dismiss');
   focus.focus({ preventScroll: true });
+  if (rename) focus.select();
 }
 
 function openNew(slot) {
@@ -521,6 +573,11 @@ $('edit').onclick = () => {
   setTimes(original);
   setDialog('edit', currentBooking.name + '\nCurrent time · ' + summary(original.day, original.start, original.end));
 };
+$('rename').onclick = () => {
+  const slot = snapshot(currentBooking);
+  $('custom-name').value = currentBooking.name;
+  setDialog('rename', summary(slot.day, slot.start, slot.end));
+};
 $('cancel').onclick = () => {
   const slot = snapshot(currentBooking);
   setDialog('cancel', currentBooking.name + '\n' + summary(slot.day, slot.start, slot.end));
@@ -538,36 +595,46 @@ form.onsubmit = async event => {
 
   const isCancel = dialogMode === 'cancel';
   const isCreate = dialogMode === 'create';
+  const isRename = dialogMode === 'rename';
+  const hasName = isCreate || isRename;
   const original = currentBooking && snapshot(currentBooking);
-  const slot = isCancel ? original : { day: $('date').value, start: Number($('start').value), end: Number($('end').value) };
-  const name = isCreate ? ($('saved-name').value || $('custom-name').value).trim().normalize('NFC') : '';
+  const slot = isCancel || isRename ? original :
+    { day: $('date').value, start: Number($('start').value), end: Number($('end').value) };
+  const name = hasName ? ((isCreate && $('saved-name').value) || $('custom-name').value).trim().normalize('NFC') : '';
   const method = isCancel ? 'DELETE' : isCreate ? 'POST' : 'PATCH';
-  const payload = isCancel ? { ...slot, id: currentBooking.id } :
-    isCreate ? { ...slot, name } : { ...slot, id: currentBooking.id, previous: original };
+  const payload = {
+    ...slot,
+    ...(!isCreate ? { id: currentBooking.id } : {}),
+    ...(method === 'PATCH' ? { previous: { ...original, name: currentBooking.name } } : {}),
+    ...(hasName ? { name } : {})
+  };
 
   busy = true;
   $('submit').disabled = true;
   $('dismiss').disabled = true;
   const feedback = $('dialog-error');
   feedback.className = 'muted';
-  feedback.textContent = isCancel ? 'Cancelling booking…' : isCreate ? 'Saving booking…' : 'Rescheduling booking…';
+  feedback.textContent = {
+    cancel: 'Cancelling booking…', create: 'Saving booking…', rename: 'Saving name…', edit: 'Rescheduling booking…'
+  }[dialogMode];
   try {
     const result = await api(method, payload);
-    if (isCreate) rememberName(name);
+    if (hasName) rememberName(name);
     dialog.close();
 
-    if (isCancel && renderedWeek === monday(slot.day)) {
-      displayWeek(renderedWeek, weekBookings.filter(booking => booking.id !== payload.id));
+    if (renderedWeek === monday(slot.day)) {
+      if (isCancel) displayWeek(renderedWeek, weekBookings.filter(booking => booking.id !== payload.id));
+      if (isRename) displayWeek(renderedWeek, weekBookings.map(booking => booking.id === payload.id ? { ...booking, name } : booking));
     }
-    if (!isCancel) {
+    if (!isCancel && !isRename) {
       week = monday(slot.day);
       activeDay = slot.day;
     }
-    const message = isCancel ? 'Booking cancelled.' : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') +
-      summary(slot.day, slot.start, slot.end);
+    const message = isCancel ? 'Booking cancelled.' : isRename ? 'Booking name changed to ' + name + '.'
+      : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') + summary(slot.day, slot.start, slot.end);
     status(message);
     await load(message);
-    if (!isCancel && timelineView) {
+    if (!isCancel && !isRename && timelineView) {
       const scroll = days.querySelector('.timeline-scroll');
       if (scroll) {
         const grid = scroll.querySelector('.timeline-grid');
@@ -587,6 +654,12 @@ form.onsubmit = async event => {
 };
 
 load();
+if (timelineView) tickCurrentTime();
 window.addEventListener('online', () => load());
 setInterval(() => { if (!document.hidden) load(); }, 30000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    refreshCurrentTime();
+    load();
+  }
+});

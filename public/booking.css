@@ -75,7 +75,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .timeline-head span { display: grid; place-items: center; padding: 5px 2px; font-size: .875rem; font-weight: 700; }
 .timeline-head span + span { border-left: 1px solid var(--line); }
 .timeline-head .today { color: #173c92; background: #dce8ff; }
-.timeline-grid { height: calc(var(--hour) * 24); }
+.timeline-grid { position: relative; height: calc(var(--hour) * 24); }
+#current-time {
+  position: absolute; z-index: 1; inset-inline: 0; height: 0; pointer-events: none;
+}
+#current-time::after {
+  content: ""; position: absolute; inset-inline: var(--gutter) 0; border-top: 2px solid var(--danger);
+}
+#current-time time {
+  position: absolute; inset-inline-start: 3px; transform: translateY(-50%);
+  background: var(--danger); color: white; border-radius: 4px; padding: 2px 4px;
+  font-size: .74rem; line-height: 1.25; font-weight: 750; font-variant-numeric: tabular-nums;
+}
 .hours {
   display: grid; grid-template-rows: repeat(24, 1fr); background: #f6f8ff; color: var(--dim);
   font-size: .78rem; font-variant-numeric: tabular-nums; text-align: center;
@@ -141,7 +152,7 @@ label input, label select { width: 100%; font-weight: 500; }
 @media (max-width: 690px) {
   :root { --gutter: 53px; }
   .timeline-head, .timeline-grid { grid-template-columns: var(--gutter) minmax(0, 1fr); }
-  .timeline-head .day:not(.active), .timeline-track:not(.active) { display: none; }
+  .timeline-head .day:not(.active), .timeline-track:not(.active), #current-time:not(.on-active-day) { display: none; }
   #day-picker { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin: 0 0 9px; }
   #day-picker button { padding: 3px 0; font-size: .76rem; font-weight: 600; line-height: 1.1; }
   #day-picker button span { display: block; font-weight: 750; font-size: .88rem; margin-top: 3px; }

@@ -1,0 +1,549 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const dialog = $('booking-dialog');
+const form = $('booking-form');
+const days = $('days');
+const timelineView = document.body.dataset.view === 'timeline';
+const dayMs = 86400000;
+const dayMinutes = 1440;
+const step = 15;
+const dayLabel = { weekday: 'short', day: 'numeric', month: 'short' };
+const namesKey = 'l105-booking-names';
+
+const hktNow = () => new Date(Date.now() + 8 * 3600000).toISOString();
+const today = () => hktNow().slice(0, 10);
+const addDays = (day, count) => new Date(Date.parse(day) + count * dayMs).toISOString().slice(0, 10);
+const monday = day => addDays(day, -((new Date(day).getUTCDay() + 6) % 7));
+const time = minute => [Math.floor(minute / 60), minute % 60].map(n => String(n).padStart(2, '0')).join(':');
+const formatDate = (day, options) => new Intl.DateTimeFormat('en-HK', { ...options, timeZone: 'UTC' }).format(new Date(day));
+const timeRange = (start, end) => time(start) + '–' + time(end);
+
+let week = monday(today());
+let activeDay = today();
+let renderedWeek;
+let weekBookings = [];
+let renderedSignature;
+let requestVersion = 0;
+let ready = false;
+let busy = false;
+let drag = null;
+let dragMode = false;
+let releaseClickPending = false;
+let currentBooking;
+let dialogMode;
+let savedNames = readNames();
+
+function el(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+
+function status(message, error = false) {
+  const note = $('status');
+  note.className = error ? 'error' : '';
+  note.hidden = !message;
+  note.textContent = message;
+}
+
+async function api(method, body, start = week) {
+  const options = { method, cache: 'no-store' };
+  if (body) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const path = '/api/bookings' + (method === 'GET' ? '?start=' + encodeURIComponent(start) : '');
+  const response = await fetch(path, options);
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || (method === 'GET' && !Array.isArray(result.bookings))) {
+    throw Error(result.message || 'Could not update the schedule. Please try again.');
+  }
+  return result;
+}
+
+async function load(afterMutation = false) {
+  if (drag || dialog.open || (busy && !afterMutation)) return;
+  const version = ++requestVersion;
+  const requested = week;
+  days.setAttribute('aria-busy', 'true');
+  try {
+    const read = () => api('GET', null, requested);
+    // Serialise initial requests from two tabs so a newly issued owner cookie is shared.
+    const result = !ready && navigator.locks ? await navigator.locks.request('l105-booking-session', read) : await read();
+    if (version !== requestVersion || drag || dialog.open || (busy && !afterMutation)) return;
+
+    const signature = JSON.stringify(result.bookings);
+    if (!ready || requested !== renderedWeek || signature !== renderedSignature) {
+      const focusedBooking = document.activeElement?.dataset.bookingId;
+      if (timelineView) renderTimeline(requested, result.bookings);
+      else renderList(requested, result.bookings);
+      renderedWeek = requested;
+      renderedSignature = signature;
+      weekBookings = result.bookings;
+      if (focusedBooking) {
+        [...days.querySelectorAll('[data-booking-id]')].find(button => button.dataset.bookingId === focusedBooking)
+          ?.focus({ preventScroll: true });
+      }
+    }
+    $('week').textContent = formatDate(requested, { day: 'numeric', month: 'short' }) +
+      ' to ' + formatDate(addDays(requested, 6), { day: 'numeric', month: 'short', year: 'numeric' });
+    ready = true;
+  } catch (error) {
+    if (version !== requestVersion) return;
+    if (!ready) days.replaceChildren(el('p', 'Could not load bookings. Use the week controls to retry.', 'loading error'));
+    status(error.message, true);
+  } finally {
+    if (version === requestVersion) {
+      days.setAttribute('aria-busy', 'false');
+      $('new').disabled = !ready;
+    }
+  }
+}
+
+function showWeek(day) {
+  week = monday(day);
+  activeDay = day;
+  if (timelineView && renderedWeek === week) selectDay(day);
+  status('');
+  load();
+}
+
+$('prev').onclick = () => showWeek(addDays(week, -7));
+$('next').onclick = () => showWeek(addDays(week, 7));
+$('now').onclick = () => showWeek(today());
+
+function colorBooking(button, name) {
+  const normalized = name.normalize('NFKC').trim().toUpperCase();
+  if (normalized === 'RESERVED') return;
+  let hash = 2166136261;
+  for (const character of normalized) hash = Math.imul(hash ^ character.codePointAt(0), 16777619);
+  hash = (hash ^ (hash >>> 16)) >>> 0;
+  const hue = hash % 360;
+  const saturation = 66 + (Math.floor(hash / 360) % 17);
+  const lightness = 87 + (Math.floor(hash / 6120) % 5);
+  button.style.setProperty('--slot-bg', 'hsl(' + hue + ' ' + saturation + '% ' + lightness + '%)');
+  button.style.setProperty('--slot-edge', 'hsl(' + hue + ' 57% 39%)');
+  button.style.setProperty('--slot-text', 'hsl(' + hue + ' 64% 21%)');
+}
+
+function bookingButton(booking, className) {
+  const range = timeRange(booking.start_min, booking.end_min);
+  const button = el('button', undefined, className + (booking.mine ? ' mine' : ''));
+  const title = booking.name + ' · ' + range + ' HKT' + (booking.mine ? ' · Your booking' : '');
+  button.type = 'button';
+  button.dataset.bookingId = booking.id;
+  button.title = title;
+  button.setAttribute('aria-label', formatDate(booking.day, dayLabel) + ' · ' + title);
+  colorBooking(button, booking.name);
+  button.onclick = () => openBooking(booking);
+  return button;
+}
+
+function renderList(current, bookings) {
+  const list = el('div', undefined, 'day-list');
+  for (let i = 0; i < 7; i++) {
+    const day = addDays(current, i);
+    const row = el('div', undefined, 'list-day' + (day === today() ? ' today' : ''));
+    const slots = el('div', undefined, 'list-slots');
+    for (const booking of bookings.filter(b => b.day === day)) {
+      const button = bookingButton(booking, 'list-booking');
+      button.textContent = button.title;
+      slots.append(button);
+    }
+    if (!slots.childElementCount) slots.append(el('p', 'No bookings', 'muted'));
+    row.append(el('h3', formatDate(day, dayLabel)), slots);
+    list.append(row);
+  }
+  days.replaceChildren(list);
+}
+
+function positionSlot(element, start, end) {
+  element.style.top = start / dayMinutes * 100 + '%';
+  element.style.height = (end - start) / dayMinutes * 100 + '%';
+}
+
+function selectDay(day) {
+  activeDay = day;
+  for (const element of document.querySelectorAll('[data-day]')) {
+    const selected = element.dataset.day === day;
+    element.classList.toggle('active', selected);
+    if (element.parentElement.id === 'day-picker') element.setAttribute('aria-pressed', String(selected));
+  }
+}
+
+function setDragMode(enabled) {
+  dragMode = enabled;
+  $('touch-select')?.setAttribute('aria-pressed', String(enabled));
+  days.querySelector('.timeline-scroll')?.classList.toggle('selecting', enabled);
+}
+
+function renderTimeline(current, bookings) {
+  const oldScroll = days.querySelector('.timeline-scroll')?.scrollTop;
+  const scroll = el('div', undefined, 'timeline-scroll');
+  scroll.tabIndex = 0;
+  scroll.setAttribute('aria-label', 'Weekly booking timeline, scroll down for later times');
+  const head = el('div', undefined, 'timeline-head');
+  const grid = el('div', undefined, 'timeline-grid');
+  const hours = el('div', undefined, 'hours');
+  const dayButtons = document.createDocumentFragment();
+  head.append(el('span', 'HKT'));
+  for (let hour = 0; hour < 24; hour++) hours.append(el('span', time(hour * 60)));
+  grid.append(hours);
+  for (let i = 0; i < 7; i++) {
+    const day = addDays(current, i);
+    const daySlots = bookings.filter(b => b.day === day);
+    const date = el('span', formatDate(day, dayLabel), 'day' + (day === today() ? ' today' : ''));
+    date.dataset.day = day;
+    head.append(date);
+
+    const picker = el('button', formatDate(day, { weekday: 'short' }));
+    picker.type = 'button';
+    picker.dataset.day = day;
+    picker.setAttribute('aria-label', date.textContent);
+    picker.append(el('span', String(new Date(day).getUTCDate())));
+    picker.onclick = () => { selectDay(day); status(''); };
+    dayButtons.append(picker);
+
+    const track = el('div', undefined, 'timeline-track' + (day === today() ? ' today' : ''));
+    track.dataset.day = day;
+    if (day >= today()) track.classList.add('bookable');
+    for (const booking of daySlots) {
+      const button = bookingButton(booking, 'booking');
+      button.append(el('span', booking.name));
+      if (booking.end_min - booking.start_min >= 30) {
+        button.append(el('span', timeRange(booking.start_min, booking.end_min), 'booking-time'));
+      }
+      positionSlot(button, booking.start_min, booking.end_min);
+      track.append(button);
+    }
+    track.addEventListener('pointerdown', event => startDrag(event, scroll, track, day, daySlots));
+    grid.append(track);
+  }
+  scroll.append(head, grid);
+  $('day-picker').replaceChildren(dayButtons);
+  days.replaceChildren(scroll);
+  selectDay(activeDay);
+  setDragMode(dragMode);
+  scroll.scrollTop = oldScroll ?? grid.offsetHeight / 3;
+}
+
+for (const button of document.querySelectorAll('[data-hour]')) {
+  button.onclick = () => {
+    const grid = days.querySelector('.timeline-grid');
+    if (grid) grid.parentElement.scrollTop = grid.offsetHeight * Number(button.dataset.hour) / 24;
+  };
+}
+$('touch-select')?.addEventListener('click', () => setDragMode(!dragMode));
+
+if (timelineView && matchMedia('(any-pointer: coarse)').matches) {
+  $('timeline-hint').textContent = 'Tap a free time to book, or use Drag to select for a longer slot.';
+}
+
+function slotIssue(day, start, end, bookings) {
+  const now = hktNow();
+  const minute = +now.slice(11, 13) * 60 + +now.slice(14, 16);
+  if (day < now.slice(0, 10) || (day === now.slice(0, 10) && start < minute)) {
+    return 'Choose a start time that hasn’t passed.';
+  }
+  if (bookings.some(b => b.start_min < end && b.end_min > start)) {
+    return 'That time overlaps another booking. Choose a free slot.';
+  }
+  return '';
+}
+
+function startDrag(event, scroll, track, day, bookings) {
+  if (!event.isPrimary || event.button !== 0 || event.target.closest('button') ||
+      drag || busy || !ready || renderedWeek !== week || day < today()) return;
+
+  const touch = event.pointerType === 'touch';
+  const canDrag = !touch || dragMode;
+  if (!touch) event.preventDefault();
+  const pointer = event.pointerId;
+  const clickedY = event.clientY;
+  let clientY = clickedY;
+  let moved = false;
+  let frame = 0;
+  let mark;
+
+  function minuteAt(y) {
+    const box = track.getBoundingClientRect();
+    return Math.max(0, Math.min(dayMinutes, (y - box.top) / box.height * dayMinutes));
+  }
+
+  const anchor = minuteAt(clientY);
+
+  function range() {
+    const cursor = moved ? minuteAt(clientY) : anchor;
+    const first = Math.min(dayMinutes - step, Math.floor(Math.min(anchor, cursor) / step) * step);
+    const last = moved ? Math.round(Math.max(anchor, cursor) / step) * step : first + step;
+    return [first, Math.max(first + step, last)];
+  }
+
+  function paint() {
+    const [start, end] = range();
+    if (!mark) {
+      mark = el('div', '', 'draft');
+      mark.setAttribute('aria-hidden', 'true');
+      track.append(mark);
+    }
+    mark.textContent = timeRange(start, end);
+    mark.classList.toggle('invalid', !!slotIssue(day, start, end, bookings));
+    positionSlot(mark, start, end);
+  }
+
+  function update(event) {
+    clientY = event.clientY;
+    if (Math.abs(clientY - clickedY) > 4) moved = true;
+  }
+
+  function move(event) {
+    if (event.pointerId !== pointer) return;
+    update(event);
+    if (canDrag) paint();
+  }
+
+  function autoScroll() {
+    const box = scroll.getBoundingClientRect();
+    const top = box.top + scroll.firstElementChild.offsetHeight;
+    const delta = clientY > box.bottom - 26 ? 8 : clientY < top + 26 ? -8 : 0;
+    if (moved && delta) {
+      const before = scroll.scrollTop;
+      scroll.scrollTop += delta;
+      if (before !== scroll.scrollTop) paint();
+    }
+    frame = requestAnimationFrame(autoScroll);
+  }
+
+  function stop(event, commit) {
+    if (event && event.pointerId !== pointer) return;
+    if (event && commit) update(event);
+    cancelAnimationFrame(frame);
+    track.removeEventListener('pointermove', move);
+    track.removeEventListener('pointerup', release);
+    track.removeEventListener('pointercancel', abort);
+    track.removeEventListener('lostpointercapture', abort);
+    if (track.hasPointerCapture(pointer)) track.releasePointerCapture(pointer);
+    drag = null;
+    mark?.remove();
+    if (!commit || (moved && !canDrag)) return;
+    if (touch && dragMode) setDragMode(false);
+
+    const [start, end] = range();
+    const problem = slotIssue(day, start, end, bookings);
+    if (problem) { status(problem, true); return; }
+    selectDay(day);
+    scroll.focus({ preventScroll: true });
+    releaseClickPending = true;
+    openNew({ day, start, end });
+  }
+
+  const release = event => stop(event, true);
+  const abort = event => stop(event, false);
+  drag = { cancel: () => stop(null, false) };
+  track.setPointerCapture(pointer);
+  track.addEventListener('pointermove', move);
+  track.addEventListener('pointerup', release);
+  track.addEventListener('pointercancel', abort);
+  track.addEventListener('lostpointercapture', abort);
+  if (canDrag) {
+    paint();
+    frame = requestAnimationFrame(autoScroll);
+  }
+}
+
+// WebKit can send the click from a completed touch to the newly opened dialog.
+document.addEventListener('pointerdown', () => { releaseClickPending = false; }, true);
+document.addEventListener('click', event => {
+  if (!releaseClickPending || !event.detail) return;
+  releaseClickPending = false;
+  if (dialog.open && dialog.contains(event.target)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && drag) {
+    event.preventDefault();
+    drag.cancel();
+  }
+});
+
+function readNames() {
+  try {
+    const names = JSON.parse(localStorage.getItem(namesKey) || '[]');
+    return Array.isArray(names) ? names.filter(name => typeof name === 'string' && name.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function showCustomName() {
+  const custom = !$('saved-name').value;
+  $('custom-name-field').hidden = !custom;
+  $('custom-name').required = custom;
+}
+
+function prepareNames() {
+  const picker = $('saved-name');
+  picker.replaceChildren(...savedNames.map(name => new Option(name, name)), new Option('Add a name…', ''));
+  picker.parentElement.hidden = !savedNames.length;
+  $('custom-name').value = '';
+  showCustomName();
+}
+
+$('saved-name').onchange = () => {
+  showCustomName();
+  if (!$('saved-name').value) $('custom-name').focus();
+};
+
+function rememberName(name) {
+  savedNames = [name, ...savedNames.filter(saved => saved !== name)];
+  try { localStorage.setItem(namesKey, JSON.stringify(savedNames)); }
+  catch { /* The name is still available for the current page. */ }
+}
+
+for (let minute = 0; minute <= dayMinutes; minute += step) {
+  if (minute < dayMinutes) $('start').add(new Option(time(minute), minute));
+  if (minute > 0) $('end').add(new Option(time(minute), minute));
+}
+$('start').onchange = () => {
+  const start = Number($('start').value);
+  if (Number($('end').value) <= start) $('end').value = Math.min(dayMinutes, start + 30);
+};
+
+function setTimes({ day, start, end }) {
+  $('date').min = today();
+  $('date').value = day;
+  $('start').value = start;
+  $('end').value = end;
+}
+
+function defaultSlot() {
+  const day = activeDay < today() ? today() : activeDay;
+  const now = hktNow();
+  const next = Math.ceil((+now.slice(11, 13) * 60 + +now.slice(14, 16)) / step) * step;
+  if (day === today() && next >= dayMinutes) return { day: addDays(day, 1), start: 540, end: 600 };
+  const start = day === today() ? Math.max(540, next) : 540;
+  return { day, start, end: Math.min(dayMinutes, start + 60) };
+}
+
+function summary(day, start, end) {
+  return formatDate(day, dayLabel) + ' · ' + timeRange(start, end) + ' HKT';
+}
+
+function snapshot(booking) {
+  return { day: booking.day, start: booking.start_min, end: booking.end_min };
+}
+
+function setDialog(mode, description) {
+  dialogMode = mode;
+  const create = mode === 'create';
+  const edit = mode === 'edit';
+  const view = mode === 'view';
+  const cancel = mode === 'cancel';
+  $('dialog-title').textContent = {
+    create: 'Confirm booking', edit: 'Reschedule booking', view: 'Booking details', cancel: 'Cancel this booking?'
+  }[mode];
+  $('dialog-summary').textContent = description;
+  $('dialog-error').textContent = '';
+  $('name-fields').hidden = !create;
+  $('saved-name').disabled = !create;
+  $('custom-name').disabled = !create;
+  $('time-fields').hidden = !(create || edit);
+  for (const id of ['date', 'start', 'end']) $(id).disabled = !(create || edit);
+  $('edit').hidden = !(view && currentBooking?.mine);
+  $('cancel').hidden = $('edit').hidden;
+  $('submit').hidden = view;
+  $('submit').textContent = create ? 'Book hood' : edit ? 'Save new time' : 'Yes, cancel booking';
+  $('submit').className = cancel ? 'danger' : 'primary';
+  $('dismiss').textContent = cancel ? 'Keep booking' : 'Close';
+  if (!dialog.open) dialog.showModal();
+
+  const focus = create ? (savedNames.length ? $('saved-name') : $('custom-name')) : edit ? $('date') : $('dismiss');
+  focus.focus({ preventScroll: true });
+}
+
+function openNew(slot) {
+  currentBooking = null;
+  prepareNames();
+  setTimes(slot);
+  setDialog('create', 'Anyone with the booking link can see this name.');
+}
+
+function openBooking(booking) {
+  currentBooking = booking;
+  const { day, start, end } = snapshot(booking);
+  const ownership = booking.mine ? 'Your booking' : 'Booking changes are available from the browser profile used to make it.';
+  setDialog('view', booking.name + '\n' + summary(day, start, end) + '\n' + ownership);
+}
+
+$('new').onclick = () => openNew(defaultSlot());
+$('edit').onclick = () => {
+  const original = snapshot(currentBooking);
+  setTimes(original);
+  setDialog('edit', currentBooking.name + '\nCurrent time · ' + summary(original.day, original.start, original.end));
+};
+$('cancel').onclick = () => {
+  const slot = snapshot(currentBooking);
+  setDialog('cancel', currentBooking.name + '\n' + summary(slot.day, slot.start, slot.end));
+};
+$('dismiss').onclick = () => {
+  if (dialogMode === 'cancel') openBooking(currentBooking);
+  else dialog.close();
+};
+dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+dialog.addEventListener('close', () => { if (!busy) load(); });
+
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (busy || dialogMode === 'view') return;
+
+  const isCancel = dialogMode === 'cancel';
+  const isCreate = dialogMode === 'create';
+  const original = currentBooking && snapshot(currentBooking);
+  const slot = isCancel ? original : { day: $('date').value, start: Number($('start').value), end: Number($('end').value) };
+  const name = isCreate ? ($('saved-name').value || $('custom-name').value).trim().normalize('NFC') : '';
+  const method = isCancel ? 'DELETE' : isCreate ? 'POST' : 'PATCH';
+  const payload = isCancel ? { ...slot, id: currentBooking.id } :
+    isCreate ? { ...slot, name } : { ...slot, id: currentBooking.id, previous: original };
+
+  busy = true;
+  $('submit').disabled = true;
+  $('dismiss').disabled = true;
+  $('dialog-error').textContent = '';
+  try {
+    const result = await api(method, payload);
+    if (isCreate) rememberName(name);
+    dialog.close();
+
+    if (!isCancel) {
+      week = monday(slot.day);
+      activeDay = slot.day;
+    }
+    status(isCancel ? 'Booking cancelled.' : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') +
+      summary(slot.day, slot.start, slot.end));
+    await load(true);
+    if (!isCancel && timelineView) {
+      const scroll = days.querySelector('.timeline-scroll');
+      if (scroll) {
+        const grid = scroll.querySelector('.timeline-grid');
+        scroll.scrollTop = grid.offsetHeight * Math.max(0, slot.start - 30) / dayMinutes;
+        [...grid.querySelectorAll('.booking')].find(button => button.dataset.bookingId === result.id)
+          ?.focus({ preventScroll: true });
+      }
+    }
+  } catch (error) {
+    $('dialog-error').textContent = error.message;
+  } finally {
+    busy = false;
+    $('submit').disabled = false;
+    $('dismiss').disabled = false;
+  }
+};
+
+load();
+setInterval(() => { if (!document.hidden) load(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

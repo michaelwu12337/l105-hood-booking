@@ -4,15 +4,23 @@ import { BlobNotFoundError, BlobPreconditionFailedError, get, head, list, put } 
 const cookieName = '__Host-l105';
 const legacyPrefix = 'bookings/weeks/';
 const schedulePath = 'bookings/schedule.json';
+const activityKind = 'weekly-activity';
 const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
   Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
 const addDays = (day, count) => new Date(Date.parse(day) + count * 86400000).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day).getUTCDay() + 6) % 7));
 const legacyKey = day => legacyPrefix + monday(day) + '.json';
 const ownerId = token => createHash('sha256').update(token).digest('hex');
+const hkWeek = (now = Date.now()) => monday(new Date(now + 8 * 3600000).toISOString().slice(0, 10));
+const activityOf = rows => rows.find(row => row.kind === activityKind);
+const clicksFor = (activity, week) => ({ week, count: activity?.clicks[week] ?? 0 });
 
 class BookingError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
 }
 
 function json(data, status = 200, cookie) {
@@ -70,8 +78,14 @@ async function readLegacySchedule() {
 }
 
 async function changeSchedule(change) {
-  // One conditional write keeps moves atomic, including moves between calendar weeks.
-  // Before the first successful write, the old weekly files still provide the schedule.
+  // Keep the booking, history event and click count in one conditional write.
+  // The activity row has no booking date, so older versions can still read the array.
+  const actionId = randomUUID();
+  const now = Date.now();
+  const changedAt = new Date(now).toISOString();
+  const clickWeek = hkWeek(now);
+  let result;
+
   for (let attempt = 0; attempt < 6; attempt++) {
     let current;
     try {
@@ -80,21 +94,59 @@ async function changeSchedule(change) {
       if (error instanceof BlobPreconditionFailedError || error instanceof BlobNotFoundError) continue;
       throw error;
     }
-    const entries = current?.entries ?? await readLegacySchedule();
-    const next = change(entries);
+
+    const rows = current?.entries ?? await readLegacySchedule();
+    const activity = activityOf(rows);
+    if (activity?.recentActions.includes(actionId)) return result;
+    const entries = rows.filter(row => row.kind !== activityKind);
+    let update;
+    try {
+      update = change(entries, changedAt);
+    } catch (error) {
+      if (!(error instanceof BookingError)) throw error;
+      update = { status: error.status, data: { message: error.message, code: error.code } };
+    }
+
+    const nextActivity = {
+      kind: activityKind,
+      clicks: { ...activity?.clicks, [clickWeek]: (activity?.clicks[clickWeek] ?? 0) + 1 },
+      history: activity?.history ?? [],
+      recentActions: [...(activity?.recentActions ?? []).slice(-63), actionId]
+    };
+    if (update.event) nextActivity.history = [...nextActivity.history, update.event];
+    const next = [...(update.entries ?? entries), nextActivity];
+    result = { rows: next, status: update.status, data: update.data };
+
     try {
       await put(schedulePath, JSON.stringify(next), {
         access: 'private', contentType: 'application/json', addRandomSuffix: false,
         ...(current ? { allowOverwrite: true, ifMatch: current.etag } : { allowOverwrite: false })
       });
-      return;
+      return result;
     } catch (error) {
       if (error instanceof BlobPreconditionFailedError) continue;
-      if (!current && await readBookings(schedulePath)) continue;
+      const saved = await readBookings(schedulePath);
+      if (saved && activityOf(saved.entries)?.recentActions.includes(actionId)) return result;
+      if (!current && saved) continue;
       throw error;
     }
   }
   throw new BookingError(409, 'The schedule changed. Refresh and try again.');
+}
+
+function weekData(rows, start, owner) {
+  const end = addDays(start, 6);
+  const inWeek = day => day >= start && day <= end;
+  const activity = activityOf(rows);
+  return {
+    bookings: rows.filter(b => inWeek(b.day))
+      .sort((a,b) => a.day.localeCompare(b.day) || a.start_min - b.start_min)
+      .map(({ owner: creator, ...booking }) => ({ ...booking, mine: !!owner && owner === creator })),
+    history: (activity?.history ?? [])
+      .filter(event => inWeek(event.before.day) || inWeek(event.after?.day))
+      .toReversed(),
+    clicks: clicksFor(activity, hkWeek())
+  };
 }
 
 function validateTime(day, start, end) {
@@ -111,18 +163,18 @@ function validateTime(day, start, end) {
 
 function checkAvailability(entries, day, start, end, ignoredId) {
   if (entries.some(b => (ignoredId === undefined || b.id !== ignoredId) && b.day === day && start < b.end_min && end > b.start_min)) {
-    throw new BookingError(409, 'That time overlaps another booking. Choose a free slot.');
+    throw new BookingError(409, 'This slot was just booked. Please choose another time.', 'overlap');
   }
 }
 
 function currentBooking(entries, id, previous) {
   const booking = entries.find(b => b.id === id);
-  if (!booking) throw new BookingError(404, 'This booking is no longer on the timetable.');
+  if (!booking) throw new BookingError(404, 'This booking has already been cancelled. The timetable is up to date.', 'stale-booking');
   if (booking.day !== previous.day ||
       (previous.start !== undefined && booking.start_min !== previous.start) ||
       (previous.end !== undefined && booking.end_min !== previous.end) ||
       (previous.name !== undefined && booking.name !== previous.name)) {
-    throw new BookingError(409, 'This booking changed. Close this window and open the booking again.');
+    throw new BookingError(409, 'Someone changed this booking. Close this window to see the updated timetable.', 'stale-booking');
   }
   return booking;
 }
@@ -135,6 +187,53 @@ function bookingName(value) {
   return name;
 }
 
+function bookingSnapshot({ day, start_min, end_min, name }) {
+  return { day, start_min, end_min, name };
+}
+
+function applyBookingAction(method, body, entries, owner, changedAt) {
+  if (!validDay(body?.day)) throw new BookingError(400, 'Choose a valid date.');
+  const { day, start, end, id } = body;
+  if (method === 'DELETE') {
+    if (typeof id !== 'string') throw new BookingError(400, 'Choose a booking to cancel.');
+    const booking = currentBooking(entries, id, body);
+    return {
+      entries: entries.filter(b => b !== booking),
+      event: { type: 'cancelled', changedAt, before: bookingSnapshot(booking) },
+      data: { cancelled: true }
+    };
+  }
+
+  if (method === 'PATCH') {
+    const { previous } = body;
+    if (typeof id !== 'string' || !validDay(previous?.day) ||
+        !Number.isInteger(previous.start) || !Number.isInteger(previous.end)) {
+      throw new BookingError(400, 'Choose a booking to update.');
+    }
+    const name = body.name === undefined ? undefined : bookingName(body.name);
+    const moved = day !== previous.day || start !== previous.start || end !== previous.end;
+    const renameOnly = name !== undefined && !moved;
+    if (!renameOnly) validateTime(day, start, end);
+
+    const booking = currentBooking(entries, id, previous);
+    if (!renameOnly) checkAvailability(entries, day, start, end, id);
+    const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }) };
+    return {
+      entries: entries.map(b => b === booking ? updated : b),
+      event: moved ? {
+        type: 'rescheduled', changedAt, before: bookingSnapshot(booking), after: bookingSnapshot(updated)
+      } : undefined,
+      data: name === undefined ? { id } : { id, name }
+    };
+  }
+
+  validateTime(day, start, end);
+  const name = bookingName(body.name);
+  checkAvailability(entries, day, start, end);
+  const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end };
+  return { entries: [...entries, entry], data: { id: entry.id }, status: 201 };
+}
+
 async function handle(request) {
   const url = new URL(request.url);
   const token = (request.headers.get('cookie') || '').split(';').map(v=>v.trim())
@@ -145,61 +244,39 @@ async function handle(request) {
   if (request.method === 'GET') {
     const start = url.searchParams.get('start');
     if (!validDay(start)) throw new BookingError(400, 'Choose a valid week.');
-    const end = addDays(start, 6);
     const schedule = await readBookings(schedulePath);
-    const bookings = (schedule?.entries ?? await readLegacyWeeks(start, end))
-      .filter(b => b.day >= start && b.day <= end)
-      .sort((a,b) => a.day.localeCompare(b.day) || a.start_min - b.start_min)
-      .map(({ owner: creator, ...booking }) => ({ ...booking, mine: !!owner && owner === creator }));
-    return json({ bookings }, 200, known ? undefined : randomBytes(32).toString('hex'));
+    const rows = schedule?.entries ?? await readLegacyWeeks(start, addDays(start, 6));
+    return json(weekData(rows, start, owner), 200, known ? undefined : randomBytes(32).toString('hex'));
   }
 
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
   if (request.headers.get('origin') !== url.origin) throw new BookingError(403, 'Open the booking page to change a reservation.');
-  if (request.method === 'POST' && !known) throw new BookingError(401, 'Allow cookies and reload the calendar to book.');
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new BookingError(415, 'Expected JSON.');
   const raw = await request.text();
   if (raw.length > 1200) throw new BookingError(413, 'Booking details are too long.');
   let body;
   try { body = JSON.parse(raw); } catch { throw new BookingError(400, 'Invalid booking details.'); }
-  if (!validDay(body?.day)) throw new BookingError(400, 'Choose a valid date.');
-  const { day, start, end, id } = body;
-  if (request.method === 'DELETE') {
-    if (typeof id !== 'string') throw new BookingError(400, 'Choose a booking to cancel.');
-    await changeSchedule(entries => {
-      const booking = currentBooking(entries, id, body);
-      return entries.filter(b => b !== booking);
-    });
-    return json({ cancelled: true });
+
+  if (request.method === 'POST' && body?.action === 'view-week') {
+    if (!validDay(body.start)) throw new BookingError(400, 'Choose a valid week.');
+    const result = await changeSchedule(() => ({}));
+    return json(weekData(result.rows, body.start, owner), 200, known ? undefined : randomBytes(32).toString('hex'));
   }
 
-  if (request.method === 'PATCH') {
-    const { previous } = body;
-    if (typeof id !== 'string' || !validDay(previous?.day) ||
-        !Number.isInteger(previous.start) || !Number.isInteger(previous.end)) {
-      throw new BookingError(400, 'Choose a booking to update.');
+  const result = await changeSchedule((entries, changedAt) => {
+    if (request.method === 'POST' && !known) {
+      throw new BookingError(401, 'Allow cookies and reload the calendar to book.');
     }
-    const name = body.name === undefined ? undefined : bookingName(body.name);
-    const renameOnly = name !== undefined && day === previous.day && start === previous.start && end === previous.end;
-    if (!renameOnly) validateTime(day, start, end);
-
-    await changeSchedule(entries => {
-      const booking = currentBooking(entries, id, previous);
-      if (!renameOnly) checkAvailability(entries, day, start, end, id);
-      const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }) };
-      return entries.map(b => b === booking ? updated : b);
-    });
-    return json(name === undefined ? { id } : { id, name });
-  }
-
-  validateTime(day, start, end);
-  const name = bookingName(body.name);
-  const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end };
-  await changeSchedule(entries => {
-    checkAvailability(entries, day, start, end);
-    return [...entries, entry];
+    return applyBookingAction(request.method, body, entries, owner, changedAt);
   });
-  return json({ id: entry.id }, 201);
+  const viewStart = result.data?.code === 'stale-booking' && request.method === 'PATCH'
+    ? monday(body.previous.day) : body?.view;
+  const view = validDay(body?.view) && validDay(viewStart) ? weekData(result.rows, viewStart, owner) : undefined;
+  return json({
+    ...result.data,
+    clicks: clicksFor(activityOf(result.rows), hkWeek()),
+    ...(view ? { schedule: view } : {})
+  }, result.status);
 }
 
 export default {

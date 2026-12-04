@@ -50,7 +50,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .primary { background: var(--accent); border-color: var(--accent); color: white; }
 .primary:hover { background: #1a347a; }
 .week-controls button { min-width: 40px; }
-.week-controls button:first-child, .week-controls button:last-child { font-size: 1.3rem; line-height: 1; }
+#prev, #next { font-size: 1.3rem; line-height: 1; }
 .jumps button, #touch-select { min-height: 34px; font-size: .82rem; }
 .jumps button { font-variant-numeric: tabular-nums; }
 #touch-select { display: none; }
@@ -159,3 +159,17 @@ label input, label select { width: 100%; font-weight: 500; }
   #day-picker button[aria-pressed="true"] { border-color: var(--accent); background: #e5edff; color: var(--accent); }
   .list-day { grid-template-columns: 1fr; }
 }
+
+.weekly-clicks { margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+.weekly-details { margin-top: 12px; }
+.weekly-details h2 { margin-bottom: 10px; }
+.history-list { list-style: none; margin: 0; padding: 0; }
+.history-list li { padding: 8px 0; }
+.history-list li + li { border-top: 1px solid var(--line); }
+.history-list li:first-child { padding-top: 0; }
+.history-list li:last-child { padding-bottom: 0; }
+.hood-totals { width: 100%; border-collapse: collapse; text-align: left; }
+.hood-totals th, .hood-totals td { padding: 6px 0; }
+.hood-totals th { font-size: .875rem; }
+.hood-totals tbody tr { border-top: 1px solid var(--line); }
+.hood-totals th:last-child, .hood-totals td:last-child { text-align: right; font-variant-numeric: tabular-nums; }

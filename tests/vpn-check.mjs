@@ -7,9 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const os = process.platform === 'win32' ? 'windows' : 'darwin';
+const os = process.platform === 'win32' ? 'windows' : process.platform;
 const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
 const digest = {
+  linux_amd64: 'e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c',
   windows_amd64: 'bce041ea9fe0f8a3351301dcbe29cdf6a523bb25cf9c62f17ebb5699a8051d0f',
   darwin_arm64: '28d34342c48c309b628d9c06ab4efc05b82fba49821f360605c02139c02547a5',
   darwin_amd64: '5d89742a0f381d9508d3ad828a0d300dceee24fa49015427eaff42a23f7a50bd'
@@ -60,7 +61,7 @@ try {
   assert(direct && vpn && direct !== vpn, 'Could not verify a different VPN egress');
   console.log('Verified distinct direct and WireGuard public egress');
   const safari = process.argv[2] === 'safari';
-  const result = spawn(safari ? 'python3' : process.execPath, safari ? ['tests/native-safari.py'] : ['tests/live-check.mjs', process.argv[2]], {
+  const result = spawn(safari ? 'python3' : process.execPath, safari ? ['tests/native-safari.py'] : [process.argv[2] === 'android-system' ? 'tests/android-system.mjs' : 'tests/live-check.mjs', process.argv[2]], {
     env: { ...process.env, BOOKING_TEST_PROXY: proxy }, stdio: 'inherit'
   });
   const code = await new Promise((resolve, reject) => { result.on('exit', resolve); result.on('error', reject); });

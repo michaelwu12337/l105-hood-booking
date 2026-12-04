@@ -1,0 +1,50 @@
+name: Check native mobile browsers
+on:
+  push:
+    branches: [qa/mobile-os-dec04]
+permissions: { contents: read }
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13' }
+      - run: |
+          sudo safaridriver --enable
+          python3 -m pip install selenium
+          python3 tests/boot-ios.py
+      - name: Test native iOS Safari directly
+        run: python3 tests/native-safari.py
+      - name: Test native iOS Safari through WireGuard
+        if: '${{ !cancelled() && env.IOS_SIMULATOR_UDID }}'
+        run: node tests/vpn-check.mjs safari
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm install --global pnpm@10 && pnpm install --frozen-lockfile
+      - name: Allow the runner to use its Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test Chrome on an Android virtual device
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis_playstore
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disable-animations: true
+          script: |
+            adb shell pm list packages com.android.chrome
+            node tests/android-system.mjs
+            node tests/vpn-check.mjs android-system

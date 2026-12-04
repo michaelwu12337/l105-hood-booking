@@ -273,5 +273,9 @@ for (const path of ['/timeline', '/']) {
     await button(page, 'Previous week').click();
     await button(page, /Sample member/).waitFor({ state: 'attached' });
     assert.equal(await page.locator('#week').textContent(), previousLabel);
+    await button(page, 'This week').click();
+    await button(page, 'Previous week').click();
+    await page.locator('#days[aria-busy="false"]').waitFor();
+    assert.equal(await newBooking.isDisabled(), true);
   });
 }

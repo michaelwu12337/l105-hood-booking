@@ -122,7 +122,7 @@ async function load(mutationMessage = '') {
   } finally {
     if (version === requestVersion) {
       days.setAttribute('aria-busy', 'false');
-      $('new').disabled = !ready;
+      $('new').disabled = !canCreate();
     }
   }
 }
@@ -509,7 +509,11 @@ function openBooking(booking) {
   setDialog('view', booking.name + '\n' + summary(day, start, end) + '\n' + ownership);
 }
 
-$('new').onclick = () => { if (ready && !busy && renderedWeek === week) openNew(defaultSlot()); };
+function canCreate() {
+  return ready && renderedWeek === week && monday(defaultSlot().day) === week;
+}
+
+$('new').onclick = () => { if (!busy && canCreate()) openNew(defaultSlot()); };
 $('edit').onclick = () => {
   const original = snapshot(currentBooking);
   setTimes(original);

@@ -5,5 +5,12 @@
   "type": "module",
   "dependencies": {
     "@vercel/blob": "2.9.0"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  },
+  "scripts": {
+    "test": "node --experimental-test-module-mocks .check-bookings.mjs && node --test tests/blob-cancellation.mjs",
+    "test:browser": "node --experimental-test-module-mocks --test tests/booking-browser.mjs"
   }
 }

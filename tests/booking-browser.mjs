@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mock, test } from 'node:test';
+import { chromium, devices, webkit } from 'playwright';
+
+class BlobPreconditionFailedError extends Error {}
+class BlobNotFoundError extends Error {}
+const files = new Map();
+const set = (path, entries) => files.set(path, { entries, etag: '"' + randomUUID() + '"' });
+mock.module('@vercel/blob', { exports: {
+  BlobPreconditionFailedError,
+  BlobNotFoundError,
+  async get(path) {
+    const blob = files.get(path);
+    return blob ? { stream: Response.json(blob.entries).body, blob: { etag: blob.etag } } : null;
+  },
+  async head() { throw Error('Unexpected metadata request for a strong ETag'); },
+  async list({ prefix }) {
+    return { blobs: [...files.keys()].filter(path => path.startsWith(prefix)).map(pathname => ({ pathname })) };
+  },
+  async put(path, body, options) {
+    const current = files.get(path);
+    if (current && (!options.allowOverwrite || current.etag !== options.ifMatch)) throw new BlobPreconditionFailedError();
+    set(path, JSON.parse(body));
+  }
+} });
+const { default: api } = await import('../api/bookings.js');
+const local = new Date(Date.now() + 8 * 3600000);
+local.setUTCDate(local.getUTCDate() + 7 - (local.getUTCDay() + 6) % 7);
+const nextMonday = local.toISOString().slice(0, 10);
+const nextTuesday = new Date(+local + 86400000).toISOString().slice(0, 10);
+const followingMonday = new Date(+local + 7 * 86400000).toISOString().slice(0, 10);
+const ownerToken = randomBytes(32).toString('hex');
+const legacyOwner = createHash('sha256').update(ownerToken).digest('hex');
+const routes = {
+  '/': ['index.html', 'text/html'],
+  '/timeline': ['timeline.html', 'text/html'],
+  '/booking.css': ['booking.css', 'text/css'],
+  '/booking.js': ['booking.js', 'text/javascript']
+};
+
+async function fixture(t) {
+  files.clear();
+  set('bookings/weeks/' + nextMonday + '.json', [
+    { id: 'other', name: 'Sample member', owner: 'other-profile', day: nextMonday, start_min: 570, end_min: 660 },
+    { id: 'legacy', name: 'QA', owner: legacyOwner, day: nextMonday, start_min: 675, end_min: 735 }
+  ]);
+  const directory = await mkdtemp(join(tmpdir(), 'l105-browser-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const key = join(directory, 'key.pem');
+  const cert = join(directory, 'cert.pem');
+  execFileSync('openssl', ['req', '-newkey', 'rsa:2048', '-x509', '-days', '1', '-nodes',
+    '-keyout', key, '-out', cert, '-subj', '/CN=localhost'], { stdio: 'ignore' });
+
+  const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, async (req, res) => {
+    try {
+      const url = new URL(req.url, 'https://' + req.headers.host);
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (url.pathname === '/api/bookings') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const response = await api.fetch(new Request(url, {
+          method: req.method, headers: req.headers, ...(chunks.length ? { body: Buffer.concat(chunks) } : {})
+        }));
+        const headers = Object.fromEntries(response.headers);
+        if (response.headers.has('set-cookie')) headers['set-cookie'] = response.headers.getSetCookie();
+        res.writeHead(response.status, headers).end(await response.text());
+        return;
+      }
+      const route = routes[url.pathname];
+      if (!route) return res.writeHead(404).end();
+      const [file, type] = route;
+      res.setHeader('Content-Type', type + '; charset=utf-8');
+      res.end(await readFile(new URL('../public/' + file, import.meta.url)));
+    } catch (error) {
+      console.error(error);
+      res.writeHead(500).end('Fixture error');
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return 'https://127.0.0.1:' + server.address().port;
+}
+
+const button = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' });
+const notice = (page, message) => page.getByRole('status').filter({ hasText: message }).waitFor();
+const track = (page, day) => page.locator('.timeline-track[data-day="' + day + '"]');
+const dialog = (page, name) => page.getByRole('dialog', { name, exact: true });
+
+async function showNextWeek(page, url, path = '/timeline') {
+  await page.goto(url + path);
+  await button(page, 'Next week').click();
+  if (path === '/timeline') await track(page, nextMonday).waitFor({ state: 'attached' });
+}
+
+async function atTime(page, day, minute) {
+  const { x, y, width, height } = await track(page, day).boundingBox();
+  return { x: x + width / 2, y: y + height * minute / 1440 };
+}
+
+async function dragTime(page, day, start, end) {
+  const a = await atTime(page, day, start);
+  const b = await atTime(page, day, end);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 8 });
+  await page.locator('.draft').waitFor();
+  await page.mouse.up();
+}
+
+async function openCancellation(page, booking) {
+  await booking.click();
+  await button(page, 'Cancel booking').click();
+  await dialog(page, 'Cancel this booking?').waitFor();
+  return button(page, 'Yes, cancel booking');
+}
+
+for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
+  test(engine.name() + ' desktop and narrow touchscreen booking checklist', { timeout: 45000 }, async t => {
+    const url = await fixture(t);
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    const desktop = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1240, height: 950 } });
+    await desktop.addCookies([{ name: '__Host-l105', value: ownerToken, url, secure: true, httpOnly: true, sameSite: 'Lax' }]);
+    const owner = await desktop.newPage();
+    const clientErrors = [];
+    const watch = page => page.on('pageerror', error => clientErrors.push(error.message));
+    watch(owner);
+    await showNextWeek(owner, url);
+    assert.equal(await owner.locator('.timeline-head .day:visible').count(), 7);
+    await button(owner, '08:00').click();
+    await dragTime(owner, nextMonday, 543, 602);
+    await notice(owner, 'overlaps');
+    assert.equal(await owner.locator('dialog').isVisible(), false);
+
+    await dragTime(owner, nextTuesday, 603, 543);
+    await dialog(owner, 'Confirm booking').waitFor();
+    assert.equal(await owner.getByLabel('Date', { exact: true }).inputValue(), nextTuesday);
+    assert.equal(await owner.getByLabel('Start (HKT)').inputValue(), '540');
+    assert.equal(await owner.getByLabel('End (HKT)').inputValue(), '600');
+    await owner.keyboard.press('Escape');
+    await owner.locator('dialog').waitFor({ state: 'hidden' });
+    assert.equal(await track(owner, nextTuesday).locator('.booking').count(), 0);
+
+    await dragTime(owner, nextTuesday, 543, 603);
+    await owner.getByLabel('Name on the calendar').fill('Máire Test');
+    await button(owner, 'Book hood').click();
+    const owned = button(owner, /Máire Test.*Your booking/);
+    await owned.waitFor();
+
+    const peer = await browser.newPage({ ignoreHTTPSErrors: true });
+    watch(peer);
+    await showNextWeek(peer, url);
+    await button(peer, /Máire Test/).click();
+    assert.equal(await button(peer, 'Cancel booking').isVisible(), false);
+    assert.equal(await button(peer, 'Reschedule').isVisible(), false);
+    await peer.close();
+
+    await owned.click();
+    await button(owner, 'Reschedule').click();
+    await owner.getByLabel('Date', { exact: true }).fill(nextMonday);
+    await owner.getByRole('button', { name: 'Save new time' }).click();
+    await owner.getByRole('alert').filter({ hasText: 'overlaps' }).waitFor();
+    await owner.getByLabel('Date', { exact: true }).fill(followingMonday);
+    await button(owner, 'Save new time').click();
+    await notice(owner, 'Booking rescheduled.');
+    await track(owner, followingMonday).locator('.booking.mine').waitFor();
+
+    await (await openCancellation(owner, owned)).waitFor();
+    await button(owner, 'Keep booking').click();
+    await dialog(owner, 'Booking details').waitFor();
+    await button(owner, 'Close').click();
+    let finishAttempt;
+    const pending = new Promise(resolve => { finishAttempt = resolve; });
+    const interceptBadResponse = async route => {
+      if (route.request().method() !== 'DELETE') return route.fallback();
+      await pending;
+      await route.fulfill({ status: 200, contentType: 'text/html', body: '<p>Unexpected response</p>' });
+    };
+    await owner.route('**/api/bookings', interceptBadResponse);
+    const cancelButton = await openCancellation(owner, owned);
+    await cancelButton.click();
+    await owner.getByText('Cancelling booking…', { exact: true }).waitFor();
+    assert.equal(await cancelButton.isEnabled(), false);
+    finishAttempt();
+    await owner.getByRole('alert').filter({ hasText: 'Could not confirm the change' }).waitFor();
+    await owner.unroute('**/api/bookings', interceptBadResponse);
+
+    await owner.route('**/api/bookings?start=*', route => route.fulfill({
+      status: 503, json: { message: 'Simulated refresh failure' }
+    }));
+    await cancelButton.click();
+    await notice(owner, 'Booking cancelled. Could not refresh the calendar.');
+    await owned.waitFor({ state: 'detached' });
+    await owner.unroute('**/api/bookings?start=*');
+    await owner.getByRole('button', { name: 'This week' }).click();
+    await button(owner, 'New booking').click();
+    assert.equal(await owner.getByLabel('Booking name').inputValue(), 'Máire Test');
+    await button(owner, 'Close').click();
+
+    await showNextWeek(owner, url, '/');
+    const legacy = button(owner, /QA.*Your booking/);
+    await (await openCancellation(owner, legacy)).click();
+    await notice(owner, 'Booking cancelled.');
+    await legacy.waitFor({ state: 'detached' });
+
+    const phone = await browser.newContext({ ...devices[device], ignoreHTTPSErrors: true });
+    const mobile = await phone.newPage();
+    watch(mobile);
+    await showNextWeek(mobile, url);
+    assert.equal(await mobile.locator('.timeline-head .day:visible').count(), 1);
+    assert.equal(await mobile.locator('#day-picker button:visible').count(), 7);
+    assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth === innerWidth), true);
+    await button(mobile, '08:00').click();
+    const a = await atTime(mobile, nextMonday, 486);
+    const b = await atTime(mobile, nextMonday, 542);
+    if (engine === chromium) {
+      await button(mobile, 'Drag to select').click();
+      const session = await phone.newCDPSession(mobile);
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [a] });
+      for (let i = 1; i <= 8; i++) {
+        await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [
+          { x: a.x, y: a.y + (b.y - a.y) * i / 8 }
+        ] });
+      }
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else {
+      await mobile.touchscreen.tap(a.x, a.y);
+    }
+    await dialog(mobile, 'Confirm booking').waitFor();
+    assert.equal(await mobile.getByLabel('Start (HKT)').inputValue(), '480');
+    assert.equal(await mobile.getByLabel('End (HKT)').inputValue(), engine === chromium ? '540' : '495');
+    assert.deepEqual(clientErrors, []);
+  });
+}

@@ -56,15 +56,39 @@ async function api(method, body, start = week) {
   }
   const path = '/api/bookings' + (method === 'GET' ? '?start=' + encodeURIComponent(start) : '');
   const response = await fetch(path, options);
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || (method === 'GET' && !Array.isArray(result.bookings))) {
-    throw Error(result.message || 'Could not update the schedule. Please try again.');
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw Error(result?.message || 'Could not update the schedule. Please try again.');
+
+  const confirmed = method === 'GET' ? Array.isArray(result?.bookings)
+    : method === 'DELETE' ? result?.cancelled === true
+    : method === 'PATCH' ? result?.id === body.id
+    : typeof result?.id === 'string' && result.id.length > 0;
+  if (!confirmed) {
+    throw Error(method === 'GET' ? 'Could not read the schedule. Please try again.'
+      : 'Could not confirm the change. Refresh the calendar before trying again.');
   }
   return result;
 }
 
-async function load(afterMutation = false) {
-  if (drag || dialog.open || (busy && !afterMutation)) return;
+function displayWeek(requested, bookings) {
+  const signature = JSON.stringify(bookings);
+  if (ready && requested === renderedWeek && signature === renderedSignature) return;
+
+  const focusedBooking = document.activeElement?.dataset.bookingId;
+  if (timelineView) renderTimeline(requested, bookings);
+  else renderList(requested, bookings);
+  renderedWeek = requested;
+  renderedSignature = signature;
+  weekBookings = bookings;
+  if (focusedBooking) {
+    const button = [...days.querySelectorAll('[data-booking-id]')]
+      .find(button => button.dataset.bookingId === focusedBooking);
+    (button ?? days.querySelector('.timeline-scroll') ?? $('new')).focus({ preventScroll: true });
+  }
+}
+
+async function load(mutationMessage = '') {
+  if (drag || dialog.open || (busy && !mutationMessage)) return;
   const version = ++requestVersion;
   const requested = week;
   days.setAttribute('aria-busy', 'true');
@@ -72,28 +96,16 @@ async function load(afterMutation = false) {
     const read = () => api('GET', null, requested);
     // Serialise initial requests from two tabs so a newly issued owner cookie is shared.
     const result = !ready && navigator.locks ? await navigator.locks.request('l105-booking-session', read) : await read();
-    if (version !== requestVersion || drag || dialog.open || (busy && !afterMutation)) return;
+    if (version !== requestVersion || drag || dialog.open || (busy && !mutationMessage)) return;
 
-    const signature = JSON.stringify(result.bookings);
-    if (!ready || requested !== renderedWeek || signature !== renderedSignature) {
-      const focusedBooking = document.activeElement?.dataset.bookingId;
-      if (timelineView) renderTimeline(requested, result.bookings);
-      else renderList(requested, result.bookings);
-      renderedWeek = requested;
-      renderedSignature = signature;
-      weekBookings = result.bookings;
-      if (focusedBooking) {
-        [...days.querySelectorAll('[data-booking-id]')].find(button => button.dataset.bookingId === focusedBooking)
-          ?.focus({ preventScroll: true });
-      }
-    }
+    displayWeek(requested, result.bookings);
     $('week').textContent = formatDate(requested, { day: 'numeric', month: 'short' }) +
       ' to ' + formatDate(addDays(requested, 6), { day: 'numeric', month: 'short', year: 'numeric' });
     ready = true;
   } catch (error) {
     if (version !== requestVersion) return;
     if (!ready) days.replaceChildren(el('p', 'Could not load bookings. Use the week controls to retry.', 'loading error'));
-    status(error.message, true);
+    status(mutationMessage ? mutationMessage + ' Could not refresh the calendar.' : error.message, true);
   } finally {
     if (version === requestVersion) {
       days.setAttribute('aria-busy', 'false');
@@ -103,6 +115,7 @@ async function load(afterMutation = false) {
 }
 
 function showWeek(day) {
+  if (busy) return;
   week = monday(day);
   activeDay = day;
   if (timelineView && renderedWeek === week) selectDay(day);
@@ -263,6 +276,7 @@ function startDrag(event, scroll, track, day, bookings) {
   const pointer = event.pointerId;
   const clickedY = event.clientY;
   let clientY = clickedY;
+  let direction = 0;
   let moved = false;
   let frame = 0;
   let mark;
@@ -294,6 +308,7 @@ function startDrag(event, scroll, track, day, bookings) {
   }
 
   function update(event) {
+    if (event.clientY !== clientY) direction = Math.sign(event.clientY - clientY);
     clientY = event.clientY;
     if (Math.abs(clientY - clickedY) > 4) moved = true;
   }
@@ -307,7 +322,8 @@ function startDrag(event, scroll, track, day, bookings) {
   function autoScroll() {
     const box = scroll.getBoundingClientRect();
     const top = box.top + scroll.firstElementChild.offsetHeight;
-    const delta = clientY > box.bottom - 26 ? 8 : clientY < top + 26 ? -8 : 0;
+    const delta = direction > 0 && clientY > box.bottom - 26 ? 8
+      : direction < 0 && clientY < top + 26 ? -8 : 0;
     if (moved && delta) {
       const before = scroll.scrollTop;
       scroll.scrollTop += delta;
@@ -480,7 +496,7 @@ function openBooking(booking) {
   setDialog('view', booking.name + '\n' + summary(day, start, end) + '\n' + ownership);
 }
 
-$('new').onclick = () => openNew(defaultSlot());
+$('new').onclick = () => { if (!busy) openNew(defaultSlot()); };
 $('edit').onclick = () => {
   const original = snapshot(currentBooking);
   setTimes(original);
@@ -513,19 +529,25 @@ form.onsubmit = async event => {
   busy = true;
   $('submit').disabled = true;
   $('dismiss').disabled = true;
-  $('dialog-error').textContent = '';
+  const feedback = $('dialog-error');
+  feedback.className = 'muted';
+  feedback.textContent = isCancel ? 'Cancelling booking…' : isCreate ? 'Saving booking…' : 'Rescheduling booking…';
   try {
     const result = await api(method, payload);
     if (isCreate) rememberName(name);
     dialog.close();
 
+    if (isCancel && renderedWeek === monday(slot.day)) {
+      displayWeek(renderedWeek, weekBookings.filter(booking => booking.id !== payload.id));
+    }
     if (!isCancel) {
       week = monday(slot.day);
       activeDay = slot.day;
     }
-    status(isCancel ? 'Booking cancelled.' : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') +
-      summary(slot.day, slot.start, slot.end));
-    await load(true);
+    const message = isCancel ? 'Booking cancelled.' : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') +
+      summary(slot.day, slot.start, slot.end);
+    status(message);
+    await load(message);
     if (!isCancel && timelineView) {
       const scroll = days.querySelector('.timeline-scroll');
       if (scroll) {
@@ -536,7 +558,8 @@ form.onsubmit = async event => {
       }
     }
   } catch (error) {
-    $('dialog-error').textContent = error.message;
+    feedback.className = 'error';
+    feedback.textContent = error.message;
   } finally {
     busy = false;
     $('submit').disabled = false;

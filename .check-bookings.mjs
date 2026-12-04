@@ -4,14 +4,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as tick } from 'node:timers/promises';
 
 class BlobPreconditionFailedError extends Error {}
+class BlobNotFoundError extends Error {}
 const files = new Map();
 const schedulePath = 'bookings/schedule.json';
 let failNextWrite = false;
 let listCalls = 0;
-const seed = (path, entries) => files.set(path, { data: JSON.stringify(entries), etag: randomUUID() });
+const seed = (path, entries) => files.set(path, { data: JSON.stringify(entries), etag: '"' + randomUUID() + '"' });
 
 mock.module('@vercel/blob', { exports: {
+  BlobNotFoundError,
   BlobPreconditionFailedError,
+  async head() { throw Error('Unexpected metadata request for a strong ETag'); },
   async get(path, options) {
     assert.equal(options.useCache, false);
     assert.equal(options.access, 'private');
@@ -122,6 +125,9 @@ assert.equal((await send('PATCH', winner, { ...move, previous: movedSlot, start:
 assert.equal((await send('DELETE', winner, { id, ...movedSlot })).status, 409);
 assert.equal((await send('DELETE', winner, { id, day: nextWeek, start: 825, end: 855 })).status, 200);
 assert.deepEqual(await bookings(other, nextWeek), []);
+const rebooked = await send('POST', other, { name: 'Another member', day: nextWeek, start: 825, end: 855 });
+assert.equal(rebooked.status, 201);
+assert.equal((await send('DELETE', other, { id: (await rebooked.json()).id, day: nextWeek })).status, 200);
 assert.deepEqual(await bookings(a), [visibleLegacy]);
 assert.equal((await send('DELETE', a, { id: legacy.id, day })).status, 200);
 assert.deepEqual(await bookings(a), []);

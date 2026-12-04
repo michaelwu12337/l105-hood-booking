@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { BlobPreconditionFailedError, get, list, put } from '@vercel/blob';
+import { BlobNotFoundError, BlobPreconditionFailedError, get, head, list, put } from '@vercel/blob';
 
 const cookieName = '__Host-l105';
 const legacyPrefix = 'bookings/weeks/';
@@ -21,17 +21,34 @@ function json(data, status = 200, cookie) {
   return Response.json(data, { status, headers });
 }
 
-async function readBookings(path) {
-  const result = await get(path, { access: 'private', useCache: false });
+const strongEtag = etag => typeof etag === 'string' && /^"[^"]+"$/.test(etag);
+
+async function readBookings(path, forWrite = false) {
+  const result = await get(path, {
+    access: 'private',
+    useCache: false,
+    ...(forWrite ? { headers: { 'accept-encoding': 'identity' } } : {})
+  });
   if (!result) return null;
   const entries = await new Response(result.stream).json();
   if (!Array.isArray(entries)) throw Error('Unexpected booking data format');
-  return { entries, etag: result.blob.etag };
+
+  let etag = result.blob.etag;
+  if (forWrite && !strongEtag(etag)) {
+    // Delivery can weaken a compressed response's ETag. Only use the storage
+    // ETag after confirming it belongs to the version we just read.
+    const metadata = await head(path);
+    if (!strongEtag(metadata.etag) || etag?.replace(/^W\//, '') !== metadata.etag) {
+      throw new BlobPreconditionFailedError();
+    }
+    etag = metadata.etag;
+  }
+  return { entries, etag };
 }
 
 async function readLegacyWeeks(start, end) {
   const paths = [...new Set([legacyKey(start), legacyKey(end)])];
-  const weeks = await Promise.all(paths.map(readBookings));
+  const weeks = await Promise.all(paths.map(path => readBookings(path)));
   return weeks.flatMap(week => week?.entries ?? []);
 }
 
@@ -56,7 +73,13 @@ async function changeSchedule(change) {
   // One conditional write keeps moves atomic, including moves between calendar weeks.
   // Before the first successful write, the old weekly files still provide the schedule.
   for (let attempt = 0; attempt < 6; attempt++) {
-    const current = await readBookings(schedulePath);
+    let current;
+    try {
+      current = await readBookings(schedulePath, true);
+    } catch (error) {
+      if (error instanceof BlobPreconditionFailedError || error instanceof BlobNotFoundError) continue;
+      throw error;
+    }
     const entries = current?.entries ?? await readLegacySchedule();
     const next = change(entries);
     try {

@@ -137,7 +137,9 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     watch(owner);
     await showNextWeek(owner, url);
     assert.equal(await owner.locator('.timeline-head .day:visible').count(), 7);
-    await button(owner, '08:00').click();
+    await owner.locator('.timeline-scroll').evaluate(panel => {
+      panel.scrollTop = panel.querySelector('.timeline-grid').offsetHeight * 8 / 24;
+    });
     await dragTime(owner, nextMonday, 543, 602);
     await notice(owner, 'overlaps');
     assert.equal(await owner.locator('dialog').isVisible(), false);
@@ -241,9 +243,10 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     assert.equal(await mobile.locator('.timeline-head .day:visible').count(), 1);
     assert.equal(await mobile.locator('#day-picker button:visible').count(), 7);
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth === innerWidth), true);
-    await button(mobile, '08:00').click();
-    const a = await atTime(mobile, nextMonday, 486);
-    const b = await atTime(mobile, nextMonday, 542);
+    await mobile.locator('#day-picker button[data-day="' + nextTuesday + '"]').click();
+    await button(mobile, '09:00').click();
+    const a = await atTime(mobile, nextTuesday, 546);
+    const b = await atTime(mobile, nextTuesday, 602);
     if (engine === chromium) {
       await button(mobile, 'Drag to select').click();
       const session = await phone.newCDPSession(mobile);
@@ -258,8 +261,8 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
       await mobile.touchscreen.tap(a.x, a.y);
     }
     await dialog(mobile, 'Confirm booking').waitFor();
-    assert.equal(await mobile.getByLabel('Start (HKT)').inputValue(), '480');
-    assert.equal(await mobile.getByLabel('End (HKT)').inputValue(), engine === chromium ? '540' : '495');
+    assert.equal(await mobile.getByLabel('Start (HKT)').inputValue(), '540');
+    assert.equal(await mobile.getByLabel('End (HKT)').inputValue(), engine === chromium ? '600' : '555');
     assert.deepEqual(clientErrors, []);
   });
 }
@@ -277,7 +280,7 @@ for (const path of ['/timetable', '/']) {
     const timeline = page.locator('.timeline-scroll');
     let scrollTop;
     if (path === '/timetable') {
-      await button(page, '18:00').click();
+      await button(page, '09:00').click();
       scrollTop = await timeline.evaluate(element => element.scrollTop);
     }
     let release;
@@ -322,6 +325,12 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
   await page.goto(url + '/timeline');
   assert.equal(page.url(), url + '/timetable');
   await page.getByRole('heading', { name: 'Weekly timetable' }).waitFor();
+  await page.locator('.timeline-grid').waitFor();
+  assert.deepEqual(await page.locator('.jumps button').allTextContents(), ['09:00', 'Now']);
+  await button(page, '09:00').click();
+  assert.ok(await page.locator('.timeline-scroll').evaluate(panel =>
+    Math.abs(panel.scrollTop - panel.querySelector('.timeline-grid').offsetHeight * 9 / 24) < 1
+  ));
 
   const line = page.locator('#current-time');
   const label = line.locator('time');

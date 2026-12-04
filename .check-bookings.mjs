@@ -129,6 +129,16 @@ const rebooked = await send('POST', other, { name: 'Another member', day: nextWe
 assert.equal(rebooked.status, 201);
 assert.equal((await send('DELETE', other, { id: (await rebooked.json()).id, day: nextWeek })).status, 200);
 assert.deepEqual(await bookings(a), [visibleLegacy]);
+const oldName = { day, start: 510, end: 540, name: 'QA' };
+const rename = { id: legacy.id, day, start: 510, end: 540, name: '  Quality Check  ', previous: oldName };
+assert.equal((await send('PATCH', b, rename)).status, 404);
+assert.equal((await send('PATCH', a, { ...rename, name: '123' })).status, 400);
+const renamed = await send('PATCH', a, rename);
+assert.equal(renamed.status, 200);
+assert.deepEqual(await renamed.json(), { id: legacy.id, name: 'Quality Check' });
+assert.deepEqual(await bookings(a), [{ ...visibleLegacy, name: 'Quality Check' }]);
+assert.deepEqual(await bookings(b), [{ ...visibleLegacy, name: 'Quality Check', mine: false }]);
+assert.equal((await send('PATCH', a, { ...rename, name: 'Stale edit' })).status, 409);
 assert.equal((await send('DELETE', a, { id: legacy.id, day })).status, 200);
 assert.deepEqual(await bookings(a), []);
 assert.deepEqual(JSON.parse(files.get(legacyPath(day)).data), [legacy]);

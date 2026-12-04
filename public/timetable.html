@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <title>L105 Hood Booking · Timeline</title>
+  <title>L105 Hood Booking · Timetable</title>
   <link rel="stylesheet" href="/booking.css">
   <script type="module" src="/booking.js"></script>
 </head>
-<body data-view="timeline">
+<body data-view="timetable">
   <main>
     <header class="site-header">
       <div>
@@ -20,7 +20,7 @@
     <section class="calendar" aria-labelledby="schedule">
       <div class="calendar-header">
         <div>
-          <h2 id="schedule">Weekly timeline</h2>
+          <h2 id="schedule">Weekly timetable</h2>
           <p id="week" class="muted" aria-live="polite"></p>
         </div>
         <div class="week-controls" aria-label="Week navigation">
@@ -36,6 +36,7 @@
           <button type="button" data-hour="0">00:00</button>
           <button type="button" data-hour="8">08:00</button>
           <button type="button" data-hour="18">18:00</button>
+          <button type="button" id="jump-current">Now</button>
         </div>
         <button type="button" id="touch-select" aria-pressed="false">Drag to select</button>
       </div>
@@ -43,7 +44,7 @@
       <div id="day-picker" aria-label="Day to show"></div>
       <div id="days" aria-busy="true"><p class="loading">Loading bookings…</p></div>
     </section>
-    <p class="calendar-note muted">Use the browser profile you booked with to reschedule or cancel.</p>
+    <p class="calendar-note muted">Use the browser profile you booked with to change or cancel a booking.</p>
   </main>
   <dialog id="booking-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-summary">
     <h2 id="dialog-title"></h2>
@@ -64,6 +65,7 @@
       <div class="dialog-actions">
         <button id="dismiss" type="button"></button>
         <button id="cancel" type="button" class="danger-outline">Cancel booking</button>
+        <button id="rename" type="button">Change name</button>
         <button id="edit" type="button" class="primary">Reschedule</button>
         <button id="submit" class="primary" type="submit"></button>
       </div>

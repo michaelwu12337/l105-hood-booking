@@ -15,7 +15,7 @@
         <h1>L105 Hood Booking</h1>
         <p>Tissue-culture hood · Hong Kong time (HKT)</p>
       </div>
-      <a href="/timeline">Timeline view</a>
+      <a href="/timetable">Timetable view</a>
     </header>
     <section class="calendar" aria-labelledby="schedule">
       <div class="calendar-header">
@@ -33,7 +33,7 @@
       <p id="status" role="status" hidden></p>
       <div id="days" aria-busy="true"><p class="loading">Loading bookings…</p></div>
     </section>
-    <p class="calendar-note muted">Use the browser profile you booked with to reschedule or cancel.</p>
+    <p class="calendar-note muted">Use the browser profile you booked with to change or cancel a booking.</p>
   </main>
   <dialog id="booking-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-summary">
     <h2 id="dialog-title"></h2>
@@ -54,6 +54,7 @@
       <div class="dialog-actions">
         <button id="dismiss" type="button"></button>
         <button id="cancel" type="button" class="danger-outline">Cancel booking</button>
+        <button id="rename" type="button">Change name</button>
         <button id="edit" type="button" class="primary">Reschedule</button>
         <button id="submit" class="primary" type="submit"></button>
       </div>

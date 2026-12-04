@@ -3,6 +3,9 @@
   "outputDirectory": "public",
   "cleanUrls": true,
   "regions": ["hkg1"],
+  "redirects": [
+    {"source": "/timeline", "destination": "/timetable", "permanent": true}
+  ],
   "headers": [
     {
       "source": "/(.*)",

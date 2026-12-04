@@ -37,9 +37,10 @@ const nextTuesday = new Date(+local + 86400000).toISOString().slice(0, 10);
 const followingMonday = new Date(+local + 7 * 86400000).toISOString().slice(0, 10);
 const ownerToken = randomBytes(32).toString('hex');
 const legacyOwner = createHash('sha256').update(ownerToken).digest('hex');
+const { redirects } = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url)));
 const routes = {
   '/': ['index.html', 'text/html'],
-  '/timeline': ['timeline.html', 'text/html'],
+  '/timetable': ['timetable.html', 'text/html'],
   '/booking.css': ['booking.css', 'text/css'],
   '/booking.js': ['booking.js', 'text/javascript']
 };
@@ -73,6 +74,8 @@ async function fixture(t) {
         res.writeHead(response.status, headers).end(await response.text());
         return;
       }
+      const redirect = redirects.find(rule => rule.source === url.pathname);
+      if (redirect) return res.writeHead(redirect.permanent ? 308 : 307, { Location: redirect.destination }).end();
       const route = routes[url.pathname];
       if (!route) return res.writeHead(404).end();
       const [file, type] = route;
@@ -93,10 +96,10 @@ const notice = (page, message) => page.getByRole('status').filter({ hasText: mes
 const track = (page, day) => page.locator('.timeline-track[data-day="' + day + '"]');
 const dialog = (page, name) => page.getByRole('dialog', { name, exact: true });
 
-async function showNextWeek(page, url, path = '/timeline') {
+async function showNextWeek(page, url, path = '/timetable') {
   await page.goto(url + path);
   await button(page, 'Next week').click();
-  if (path === '/timeline') await track(page, nextMonday).waitFor({ state: 'attached' });
+  if (path === '/timetable') await track(page, nextMonday).waitFor({ state: 'attached' });
 }
 
 async function atTime(page, day, minute) {
@@ -160,6 +163,7 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     await button(peer, /Máire Test/).click();
     assert.equal(await button(peer, 'Cancel booking').isVisible(), false);
     assert.equal(await button(peer, 'Reschedule').isVisible(), false);
+    assert.equal(await button(peer, 'Change name').isVisible(), false);
     await peer.close();
 
     await owned.click();
@@ -205,10 +209,22 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     await button(owner, 'Close').click();
 
     await showNextWeek(owner, url, '/');
-    const legacy = button(owner, /QA.*Your booking/);
-    await (await openCancellation(owner, legacy)).click();
+    const legacy = button(owner, /QA.*11:15–12:15 HKT.*Your booking/);
+    await legacy.click();
+    const legacyId = await legacy.getAttribute('data-booking-id');
+    await button(owner, 'Change name').click();
+    await dialog(owner, 'Change booking name').waitFor();
+    assert.equal(await owner.getByLabel('Name on the calendar').inputValue(), 'QA');
+    assert.equal(await owner.getByLabel('Date', { exact: true }).isVisible(), false);
+    await owner.getByLabel('Name on the calendar').fill('Quality Check');
+    await button(owner, 'Save name').click();
+    const renamed = button(owner, /Quality Check.*11:15–12:15 HKT.*Your booking/);
+    await renamed.waitFor();
+    assert.equal(await renamed.getAttribute('data-booking-id'), legacyId);
+    await notice(owner, 'Booking name changed to Quality Check.');
+    await (await openCancellation(owner, renamed)).click();
     await notice(owner, 'Booking cancelled.');
-    await legacy.waitFor({ state: 'detached' });
+    await renamed.waitFor({ state: 'detached' });
 
     const phone = await browser.newContext({ ...devices[device], ignoreHTTPSErrors: true });
     const mobile = await phone.newPage();
@@ -240,7 +256,7 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
   });
 }
 
-for (const path of ['/timeline', '/']) {
+for (const path of ['/timetable', '/']) {
   test('week navigation waits for matching data and recovers after disconnect on ' + path, async t => {
     const url = await fixture(t);
     const browser = await chromium.launch();
@@ -252,7 +268,7 @@ for (const path of ['/timeline', '/']) {
     const previousLabel = await page.locator('#week').textContent();
     const timeline = page.locator('.timeline-scroll');
     let scrollTop;
-    if (path === '/timeline') {
+    if (path === '/timetable') {
       await button(page, '18:00').click();
       scrollTop = await timeline.evaluate(element => element.scrollTop);
     }
@@ -275,7 +291,7 @@ for (const path of ['/timeline', '/']) {
     await newBooking.click();
     assert.equal(await page.locator('#date').inputValue(), followingMonday);
     assert.equal(await page.locator('#status').isVisible(), false);
-    if (path === '/timeline') assert.equal(await timeline.evaluate(element => element.scrollTop), scrollTop);
+    if (path === '/timetable') assert.equal(await timeline.evaluate(element => element.scrollTop), scrollTop);
     await button(page, 'Close').click();
     await button(page, 'Previous week').click();
     await button(page, /Sample member/).waitFor({ state: 'attached' });
@@ -286,3 +302,45 @@ for (const path of ['/timeline', '/']) {
     assert.equal(await newBooking.isDisabled(), true);
   });
 }
+
+
+test('old timetable URL redirects and the Hong Kong clock follows the displayed date', async t => {
+  const url = await fixture(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1200, height: 900 } });
+  await page.clock.install({ time: new Date('2026-12-04T03:37:45Z') });
+  await page.clock.pauseAt(new Date('2026-12-04T03:37:50Z'));
+  await page.goto(url + '/timeline');
+  assert.equal(page.url(), url + '/timetable');
+  await page.getByRole('heading', { name: 'Weekly timetable' }).waitFor();
+
+  const line = page.locator('#current-time');
+  const label = line.locator('time');
+  await label.waitFor();
+  assert.equal(await label.textContent(), '11:37');
+  assert.equal(await label.getAttribute('datetime'), '2026-12-04T11:37+08:00');
+  assert.ok(Math.abs(await line.evaluate(element => parseFloat(element.style.top)) - 697 / 1440 * 100) < 0.001);
+  await page.clock.runFor(11000);
+  assert.equal(await label.textContent(), '11:38');
+
+  await button(page, 'Next week').click();
+  await page.locator('#days[aria-busy="false"] .timeline-grid').waitFor();
+  assert.equal(await label.isVisible(), false);
+  await button(page, 'Now').click();
+  await label.waitFor();
+  const scrollBox = await page.locator('.timeline-scroll').boundingBox();
+  const labelBox = await label.boundingBox();
+  assert.ok(labelBox.y >= scrollBox.y && labelBox.y < scrollBox.y + scrollBox.height);
+
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.locator('#day-picker [data-day="2026-12-05"]').click();
+  assert.equal(await label.isVisible(), false);
+  await button(page, 'Now').click();
+  await label.waitFor();
+  assert.equal(await page.locator('#day-picker button[aria-pressed="true"]').getAttribute('data-day'), '2026-12-04');
+
+  await page.getByRole('link', { name: 'List view' }).click();
+  await page.getByRole('link', { name: 'Timetable view' }).click();
+  assert.equal(page.url(), url + '/timetable');
+});

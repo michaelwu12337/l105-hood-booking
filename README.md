@@ -9,7 +9,7 @@ Lab members use the [weekly timeline](https://l105-hood-booking.vercel.app/timel
 - `api/bookings.js` handles shared reservations, conflict checks, rescheduling, and cancellation.
 - `vercel.json` configures the production deployment. Vercel Blob stores live reservations separately from this repository.
 
-Use a branch and open a pull request so the lab can review the change. Publishing a release is a separate step in the existing Vercel project. Use an isolated Blob store for preview writes.
+To publish an update, merge your change into `main`. Vercel builds that branch and updates the [official lab calendar](https://l105-hood-booking.vercel.app/timeline) when the production deployment succeeds. You can follow the Vercel status on the GitHub commit. Alex can submit a pull request for automatic approval and merging. Keep preview booking writes in an isolated Blob store.
 
 The first successful mutation imports the legacy weekly files into one private schedule blob. This lets the API move a booking across weeks in one conditional write. Booking IDs and owner cookies continue to work. The weekly files remain as pre-upgrade snapshots. Direct production writes to one version of the API during the cutover. After cutover, rolling back to the old API would hide newer changes unless the current schedule is exported back to weekly files first.
 

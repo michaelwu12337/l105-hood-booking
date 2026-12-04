@@ -26,6 +26,7 @@ let weekBookings = [];
 let renderedSignature;
 let requestVersion = 0;
 let ready = false;
+let refreshNotice;
 let busy = false;
 let drag = null;
 let dragMode = false;
@@ -42,6 +43,7 @@ function el(tag, text, className) {
 }
 
 function status(message, error = false) {
+  refreshNotice = undefined;
   const note = $('status');
   note.className = error ? 'error' : '';
   note.hidden = !message;
@@ -91,6 +93,16 @@ async function load(mutationMessage = '') {
   if (drag || dialog.open || (busy && !mutationMessage)) return;
   const version = ++requestVersion;
   const requested = week;
+  if (renderedWeek !== requested) {
+    ready = false;
+    renderedWeek = undefined;
+    weekBookings = [];
+    $('new').disabled = true;
+    $('week').textContent = formatDate(requested, { day: 'numeric', month: 'short' }) +
+      ' to ' + formatDate(addDays(requested, 6), { day: 'numeric', month: 'short', year: 'numeric' });
+    $('day-picker')?.replaceChildren();
+    days.replaceChildren(el('p', 'Loading bookings…', 'loading'));
+  }
   days.setAttribute('aria-busy', 'true');
   try {
     const read = () => api('GET', null, requested);
@@ -99,17 +111,18 @@ async function load(mutationMessage = '') {
     if (version !== requestVersion || drag || dialog.open || (busy && !mutationMessage)) return;
 
     displayWeek(requested, result.bookings);
-    $('week').textContent = formatDate(requested, { day: 'numeric', month: 'short' }) +
-      ' to ' + formatDate(addDays(requested, 6), { day: 'numeric', month: 'short', year: 'numeric' });
     ready = true;
+    if (refreshNotice !== undefined) status(refreshNotice);
   } catch (error) {
     if (version !== requestVersion) return;
     if (!ready) days.replaceChildren(el('p', 'Could not load bookings. Use the week controls to retry.', 'loading error'));
-    status(mutationMessage ? mutationMessage + ' Could not refresh the calendar.' : error.message, true);
+    const confirmed = mutationMessage || refreshNotice || '';
+    status(confirmed ? confirmed + ' Could not refresh the calendar.' : error.message, true);
+    refreshNotice = confirmed;
   } finally {
     if (version === requestVersion) {
       days.setAttribute('aria-busy', 'false');
-      $('new').disabled = !ready;
+      $('new').disabled = !canCreate();
     }
   }
 }
@@ -496,7 +509,11 @@ function openBooking(booking) {
   setDialog('view', booking.name + '\n' + summary(day, start, end) + '\n' + ownership);
 }
 
-$('new').onclick = () => { if (!busy) openNew(defaultSlot()); };
+function canCreate() {
+  return ready && renderedWeek === week && monday(defaultSlot().day) === week;
+}
+
+$('new').onclick = () => { if (!busy && canCreate()) openNew(defaultSlot()); };
 $('edit').onclick = () => {
   const original = snapshot(currentBooking);
   setTimes(original);
@@ -568,5 +585,6 @@ form.onsubmit = async event => {
 };
 
 load();
+window.addEventListener('online', () => load());
 setInterval(() => { if (!document.hidden) load(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

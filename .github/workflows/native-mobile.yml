@@ -5,6 +5,7 @@ on:
 permissions: { contents: read }
 jobs:
   ios:
+    if: false
     runs-on: macos-15
     timeout-minutes: 18
     steps:

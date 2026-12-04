@@ -88,6 +88,7 @@ try {
   // Navigate to a future week even if the current week has just ended.
   await btn(page, '#next');
   await btn(page, '#new');
+  if (await page.locator('#saved-name').isVisible()) await page.locator('#saved-name').selectOption('');
   await page.locator('#custom-name').fill(name);
   await setFields(first);
   await submit('POST');

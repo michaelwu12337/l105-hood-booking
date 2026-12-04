@@ -93,8 +93,8 @@ assert.deepEqual(attempts.map(response => response.status).sort(), [201, 409]);
 const conflict = await attempts.find(response => response.status === 409).json();
 assert.equal(conflict.code, 'overlap');
 assert.equal(conflict.schedule.bookings.find(booking => booking.start_min === slot.start).name, 'Máire O’Connor');
-assert.equal(conflict.clicks.count, 2);
-assert.equal((await readWeek(a)).clicks.count, 2);
+assert.equal(conflict.clicks.count, 1);
+assert.equal((await readWeek(a)).clicks.count, 1);
 assert.deepEqual((await readWeek(b)).history, []);
 const winner = attempts[0].status === 201 ? a : b;
 const other = winner === a ? b : a;
@@ -104,7 +104,9 @@ assert.deepEqual((await bookings(other)).find(booking => booking.id === id),
 assert.ok(listCalls >= 2);
 assert.deepEqual(await bookings(a, unrelatedWeek),
   [{ id: unrelated.id, day: unrelatedWeek, start_min: 510, end_min: 540, name: 'RESERVED', mine: true }]);
+const beforeRejected = files.get(schedulePath);
 assert.equal((await send('POST', a, { ...slot, name: '123' })).status, 400);
+assert.equal(files.get(schedulePath), beforeRejected);
 
 const previous = { day, start: 705, end: 720 };
 const move = { id, previous, day: nextWeek, start: 810, end: 840 };
@@ -184,16 +186,48 @@ assert.ok(!Number.isNaN(Date.parse(cancelledHistory[0].changedAt)));
 
 let now = Date.parse('2025-05-11T15:59:59Z');
 const clock = mock.method(Date, 'now', () => now);
+const previousActivity = JSON.parse(files.get(schedulePath).data);
+previousActivity.find(row => row.kind === 'weekly-activity').clicks = { '2025-05-05': 123 };
+seed(schedulePath, previousActivity);
+const beforeReads = files.get(schedulePath);
 const opened = await viewWeek(null, nextWeek);
 assert.equal(opened.status, 200);
 assert.ok(opened.headers.get('set-cookie')?.startsWith('__Host-l105='));
-assert.deepEqual((await opened.json()).clicks, { week: '2025-05-05', count: 1 });
-assert.deepEqual((await readWeek(b, unrelatedWeek)).clicks, { week: '2025-05-05', count: 1 });
+assert.deepEqual((await opened.json()).clicks, { week: '2025-05-05', count: 0 });
+assert.deepEqual((await readWeek(b, unrelatedWeek)).clicks, { week: '2025-05-05', count: 0 });
+assert.equal(files.get(schedulePath), beforeReads);
+
 loseNextWriteResponse = true;
-assert.deepEqual((await (await viewWeek(a)).json()).clicks, { week: '2025-05-05', count: 2 });
+const testSlot = { day: unrelatedWeek, start: 900, end: 960, name: 'Counter Test' };
+const created = await send('POST', a, testSlot);
+assert.equal(created.status, 201);
+const { id: counterId, clicks: createCount } = await created.json();
+assert.deepEqual(createCount, { week: '2025-05-05', count: 1 });
+const afterCreate = files.get(schedulePath);
+const unchanged = await send('PATCH', b, { id: counterId, ...testSlot, previous: testSlot });
+assert.equal(unchanged.status, 200);
+const noChange = await unchanged.json();
+assert.equal(noChange.unchanged, true);
+assert.equal(noChange.clicks.count, 1);
+assert.equal(files.get(schedulePath), afterCreate);
+
+const movedTest = { ...testSlot, start: 915 };
+const movedTestResult = await send('PATCH', b, { id: counterId, ...movedTest, previous: testSlot });
+assert.equal(movedTestResult.status, 200);
+assert.equal((await movedTestResult.json()).clicks.count, 2);
+const renamedTest = await send('PATCH', a, { id: counterId, ...movedTest, name: 'New Name', previous: movedTest });
+assert.equal(renamedTest.status, 200);
+assert.equal((await renamedTest.json()).clicks.count, 3);
+const cancelledTest = await send('DELETE', a, { id: counterId, day: unrelatedWeek });
+assert.equal(cancelledTest.status, 200);
+assert.equal((await cancelledTest.json()).clicks.count, 4);
+assert.equal(JSON.parse(files.get(schedulePath).data).find(row => row.kind === 'weekly-activity').clicks['2025-05-05'], 123);
+
 now += 1000;
 assert.deepEqual((await readWeek(b)).clicks, { week: '2025-05-12', count: 0 });
-assert.deepEqual((await (await viewWeek(a, nextWeek)).json()).clicks, { week: '2025-05-12', count: 1 });
+const nextWeekWrite = await send('POST', a, testSlot);
+assert.equal(nextWeekWrite.status, 201);
+assert.deepEqual((await nextWeekWrite.json()).clicks, { week: '2025-05-12', count: 1 });
 assert.deepEqual((await readWeek(b)).history, cancelledHistory);
 clock.mock.restore();
-console.log('Passed booking, history, shared click count, retries, and Hong Kong week rollover checks.');
+console.log('Passed booking, history, saved changes only, retries, and Hong Kong week rollover checks.');

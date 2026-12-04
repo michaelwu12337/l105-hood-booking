@@ -6,7 +6,7 @@ The timetable loads when opened, when you select a different week, or when you c
 
 Below the timetable, **Weekly change history** shows cancellations and reschedules for the displayed week. A move between weeks appears in both weeks. History begins when this feature is deployed. **Scheduled hood time** totals active reservations by booking name for the same week.
 
-The shared **clicks per week** counter tracks page opens, week changes, manual refreshes, and booking submissions, including submissions the server rejects. It resets each Monday at 00:00 Hong Kong time. The 200-click target is informational. Vercel measures usage separately.
+The shared **booking changes this week** counter increases once per saved creation, reschedule, cancellation, or name change. Opening the page, switching weeks, refreshing and rejected submissions leave the count unchanged. It resets each Monday at 00:00 Hong Kong time. The 200-change target is informational. Vercel measures usage separately.
 
 ## Editing the site
 
@@ -17,7 +17,7 @@ The shared **clicks per week** counter tracks page opens, week changes, manual r
 
 To publish an update, merge your change into `main`. Vercel builds that branch and updates the [official lab calendar](https://l105-hood-booking.vercel.app/timetable) when the production deployment succeeds. You can follow the Vercel status on the GitHub commit. Alex can submit a pull request for automatic approval and merging. Keep preview booking writes in an isolated Blob store.
 
-The first counted action imports the legacy weekly files into one private schedule blob. This lets the API move a booking across weeks in one conditional write. Booking IDs and owner cookies continue to work. The weekly files remain as pre-upgrade snapshots. Direct production writes to one version of the API during the cutover. After cutover, rolling back to the old API would hide newer changes unless the current schedule is exported back to weekly files first.
+The first saved booking change imports the legacy weekly files into one private schedule blob. This lets the API move a booking across weeks in one conditional write. Booking IDs and owner cookies continue to work. The weekly files remain as pre-upgrade snapshots. Direct production writes to one version of the API during the cutover. After cutover, rolling back to the old API would hide newer changes unless the current schedule is exported back to weekly files first.
 
 ## Release checklist
 
@@ -32,4 +32,4 @@ pnpm exec playwright install chromium webkit
 pnpm test:browser
 ```
 
-The API checks cover public editing, booking attribution, legacy bookings, concurrent updates, storage errors, and cancellation against the real Blob SDK with simulated HTTP responses. The browser checks use an isolated HTTPS fixture to exercise dragging, touch selection, names, rescheduling, and cancellation in Chromium and WebKit. They also check the shared click count, weekly history and totals, recovery after an explicit refresh, and stale or malformed responses.
+The API checks cover public editing, booking attribution, legacy bookings, concurrent updates, storage errors, and cancellation against the real Blob SDK with simulated HTTP responses. The browser checks use an isolated HTTPS fixture to exercise dragging, touch selection, names, rescheduling, and cancellation in Chromium and WebKit. They also check the shared saved-change count, weekly history and totals, recovery after an explicit refresh, and stale or malformed responses.

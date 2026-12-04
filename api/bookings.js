@@ -13,7 +13,7 @@ const legacyKey = day => legacyPrefix + monday(day) + '.json';
 const ownerId = token => createHash('sha256').update(token).digest('hex');
 const hkWeek = (now = Date.now()) => monday(new Date(now + 8 * 3600000).toISOString().slice(0, 10));
 const activityOf = rows => rows.find(row => row.kind === activityKind);
-const clicksFor = (activity, week) => ({ week, count: activity?.clicks[week] ?? 0 });
+const bookingChangesFor = (activity, week) => ({ week, count: activity?.bookingChanges?.[week] ?? 0 });
 
 class BookingError extends Error {
   constructor(status, message, code) {
@@ -78,12 +78,12 @@ async function readLegacySchedule() {
 }
 
 async function changeSchedule(change) {
-  // Keep the booking, history event and click count in one conditional write.
+  // Keep the booking, history event and change count in one conditional write.
   // The activity row has no booking date, so older versions can still read the array.
   const actionId = randomUUID();
   const now = Date.now();
   const changedAt = new Date(now).toISOString();
-  const clickWeek = hkWeek(now);
+  const changeWeek = hkWeek(now);
   let result;
 
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -104,17 +104,20 @@ async function changeSchedule(change) {
       update = change(entries, changedAt);
     } catch (error) {
       if (!(error instanceof BookingError)) throw error;
-      update = { status: error.status, data: { message: error.message, code: error.code } };
+      return { rows, status: error.status, data: { message: error.message, code: error.code } };
     }
+    if (!update.entries) return { rows, data: update.data };
 
+    const counts = activity?.bookingChanges;
+    const history = activity?.history ?? [];
     const nextActivity = {
+      ...activity,
       kind: activityKind,
-      clicks: { ...activity?.clicks, [clickWeek]: (activity?.clicks[clickWeek] ?? 0) + 1 },
-      history: activity?.history ?? [],
+      bookingChanges: { ...counts, [changeWeek]: (counts?.[changeWeek] ?? 0) + 1 },
+      history: update.event ? [...history, update.event] : history,
       recentActions: [...(activity?.recentActions ?? []).slice(-63), actionId]
     };
-    if (update.event) nextActivity.history = [...nextActivity.history, update.event];
-    const next = [...(update.entries ?? entries), nextActivity];
+    const next = [...update.entries, nextActivity];
     result = { rows: next, status: update.status, data: update.data };
 
     try {
@@ -145,7 +148,7 @@ function weekData(rows, start, owner) {
     history: (activity?.history ?? [])
       .filter(event => inWeek(event.before.day) || inWeek(event.after?.day))
       .toReversed(),
-    clicks: clicksFor(activity, hkWeek())
+    clicks: bookingChangesFor(activity, hkWeek())
   };
 }
 
@@ -216,6 +219,8 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
     if (!renameOnly) validateTime(day, start, end);
 
     const booking = currentBooking(entries, id, previous);
+    const data = name === undefined ? { id } : { id, name };
+    if (!moved && (name === undefined || name === booking.name)) return { data: { ...data, unchanged: true } };
     if (!renameOnly) checkAvailability(entries, day, start, end, id);
     const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }) };
     return {
@@ -223,7 +228,7 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
       event: moved ? {
         type: 'rescheduled', changedAt, before: bookingSnapshot(booking), after: bookingSnapshot(updated)
       } : undefined,
-      data: name === undefined ? { id } : { id, name }
+      data
     };
   }
 
@@ -234,6 +239,13 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
   return { entries: [...entries, entry], data: { id: entry.id }, status: 201 };
 }
 
+async function readWeek(start, owner) {
+  if (!validDay(start)) throw new BookingError(400, 'Choose a valid week.');
+  const schedule = await readBookings(schedulePath);
+  const rows = schedule?.entries ?? await readLegacyWeeks(start, addDays(start, 6));
+  return json(weekData(rows, start, owner), 200, owner ? undefined : randomBytes(32).toString('hex'));
+}
+
 async function handle(request) {
   const url = new URL(request.url);
   const token = (request.headers.get('cookie') || '').split(';').map(v=>v.trim())
@@ -241,13 +253,7 @@ async function handle(request) {
   const known = typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
   const owner = known ? ownerId(token) : null;
 
-  if (request.method === 'GET') {
-    const start = url.searchParams.get('start');
-    if (!validDay(start)) throw new BookingError(400, 'Choose a valid week.');
-    const schedule = await readBookings(schedulePath);
-    const rows = schedule?.entries ?? await readLegacyWeeks(start, addDays(start, 6));
-    return json(weekData(rows, start, owner), 200, known ? undefined : randomBytes(32).toString('hex'));
-  }
+  if (request.method === 'GET') return readWeek(url.searchParams.get('start'), owner);
 
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
   if (request.headers.get('origin') !== url.origin) throw new BookingError(403, 'Open the booking page to change a reservation.');
@@ -257,11 +263,8 @@ async function handle(request) {
   let body;
   try { body = JSON.parse(raw); } catch { throw new BookingError(400, 'Invalid booking details.'); }
 
-  if (request.method === 'POST' && body?.action === 'view-week') {
-    if (!validDay(body.start)) throw new BookingError(400, 'Choose a valid week.');
-    const result = await changeSchedule(() => ({}));
-    return json(weekData(result.rows, body.start, owner), 200, known ? undefined : randomBytes(32).toString('hex'));
-  }
+  // Tabs that still have the previous frontend can load the week without a write.
+  if (request.method === 'POST' && body?.action === 'view-week') return readWeek(body.start, owner);
 
   const result = await changeSchedule((entries, changedAt) => {
     if (request.method === 'POST' && !known) {
@@ -274,7 +277,7 @@ async function handle(request) {
   const view = validDay(body?.view) && validDay(viewStart) ? weekData(result.rows, viewStart, owner) : undefined;
   return json({
     ...result.data,
-    clicks: clicksFor(activityOf(result.rows), hkWeek()),
+    clicks: bookingChangesFor(activityOf(result.rows), hkWeek()),
     ...(view ? { schedule: view } : {})
   }, result.status);
 }

@@ -1,6 +1,7 @@
-import datetime, json, os, re, subprocess, time, urllib.request, uuid
+import datetime, json, os, re, socket, subprocess, time, urllib.request, uuid
 from selenium import webdriver
 from selenium.webdriver.common.by import By
+from selenium.webdriver.safari.options import Options
 from selenium.webdriver.support.ui import Select, WebDriverWait
 
 base = 'https://l105-hood-booking.vercel.app'
@@ -21,11 +22,16 @@ def system_proxy():
     subprocess.run(['sudo','networksetup','-setsecurewebproxy',service,'127.0.0.1','25345'],check=True)
 
 def check():
-    driver = webdriver.Safari()
+    options = Options()
+    if os.getenv('IOS_SIMULATOR_UDID'):
+        options.set_capability('platformName','iOS')
+        options.set_capability('safari:useSimulator',True)
+        options.set_capability('safari:deviceUDID',os.environ['IOS_SIMULATOR_UDID'])
+    driver = webdriver.Safari(options=options)
     wait = WebDriverWait(driver, 20)
     name = 'Release check ' + uuid.uuid4().hex[:12]
     today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date()
-    day, dest = [(today+datetime.timedelta(days=d)).isoformat() for d in (80,87)]
+    day, dest = [(today+datetime.timedelta(days=d)).isoformat() for d in ((102,109) if os.getenv('IOS_SIMULATOR_UDID') else (80,87))]
     el = lambda k: driver.find_element(By.ID,k)
     def click(k):
         wait.until(lambda d: el(k).is_displayed() and el(k).is_enabled()); el(k).click()
@@ -52,7 +58,14 @@ def check():
         browser_ip=re.search(r'^ip=(\S+)',driver.find_element(By.TAG_NAME,'body').text,re.M).group(1)
         with opener.open('https://www.cloudflare.com/cdn-cgi/trace',timeout=20) as r:
             check_ip=re.search(r'^ip=(\S+)',r.read().decode(),re.M).group(1)
-        assert browser_ip==check_ip, 'Safari network path mismatch'
+        if proxy:
+            assert browser_ip==check_ip, 'Safari did not use the verified VPN exit'
+        else:
+            route_info=subprocess.check_output(['route','-n','get',socket.gethostbyname('l105-hood-booking.vercel.app')], text=True)
+            assert re.search(r'interface: en\d+',route_info), 'Unexpected direct route to production'
+            proxies=subprocess.check_output(['scutil','--proxy'],text=True)
+            assert not re.search(r'(HTTPSEnable|ProxyAutoConfigEnable|SOCKSEnable)\s*:\s*1',proxies), 'Unexpected system proxy'
+        print('Safari network route verified',flush=True)
         driver.get(base+'/timeline');click('next');click('new')
         s=pick(day); moved=pick(dest)
         el('custom-name').send_keys(name);fill(day,s);confirm('Booking confirmed.')

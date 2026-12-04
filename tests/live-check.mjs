@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chromium, firefox, webkit, devices } from 'playwright';
 
 const origin = 'https://l105-hood-booking.vercel.app';
@@ -69,6 +69,10 @@ async function submit(method) {
 try {
   const entry = await page.goto(origin + '/timeline');
   assert.equal(entry.status(), 200);
+  assert.equal(page.url(), origin + '/timetable');
+  const js = Buffer.from(await page.evaluate(async () => (await fetch('/booking.js', {cache:'no-store'})).text()));
+  assert.equal(createHash('sha1').update('blob ' + js.length + '\0').update(js).digest('hex'), '355479eb6510d4b41f2b44c6486cd6ebb0ea1064');
+  console.log('Verified the current timetable build 355479eb6');
   console.log(profile, 'version', browser.version(), 'entry', entry.headers()['x-vercel-id']?.split('::')[0]);
   await observer.goto(origin + '/');
   await page.locator('#days[aria-busy="false"] .timeline-grid').waitFor();

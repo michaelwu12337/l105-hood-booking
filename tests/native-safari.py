@@ -66,7 +66,7 @@ def check():
             proxies=subprocess.check_output(['scutil','--proxy'],text=True)
             assert not re.search(r'(HTTPSEnable|ProxyAutoConfigEnable|SOCKSEnable)\s*:\s*1',proxies), 'Unexpected system proxy'
         print('Safari network route verified',flush=True)
-        driver.get(base+'/timeline');click('next');click('new')
+        driver.get(base+'/timeline'); assert driver.current_url == base+'/timetable'; click('next');click('new')
         s=pick(day); moved=pick(dest)
         el('custom-name').send_keys(name);fill(day,s);confirm('Booking confirmed.')
         wait.until(lambda d: find(day) and find(day)['start_min']==s);print('Safari created and shared',flush=True)

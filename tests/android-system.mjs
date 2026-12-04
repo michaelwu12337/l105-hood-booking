@@ -86,8 +86,17 @@ try {
   const first = await slot(day);
   const second = await slot(nextDay);
   // Navigate to a future week even if the current week has just ended.
+  const firstDay = await page.locator('.timeline-track').first().getAttribute('data-day');
+  const nextMonday = new Date(Date.parse(firstDay) + 7 * 86400000).toISOString().slice(0,10);
   await btn(page, '#next');
+  await page.locator('.timeline-track[data-day="' + nextMonday + '"]').waitFor({state:'attached'});
   await btn(page, '#new');
+  const modal = page.locator('#booking-dialog[open]');
+  try { await modal.waitFor({timeout:5000}); }
+  catch {
+    console.log('Retrying New after its calendar week was ready');
+    await btn(page,'#new'); await modal.waitFor();
+  }
   if (await page.locator('#saved-name').isVisible()) await page.locator('#saved-name').selectOption('');
   await page.locator('#custom-name').fill(name);
   await setFields(first);

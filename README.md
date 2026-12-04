@@ -13,13 +13,17 @@ To publish an update, merge your change into `main`. Vercel builds that branch a
 
 The first successful mutation imports the legacy weekly files into one private schedule blob. This lets the API move a booking across weeks in one conditional write. Booking IDs and owner cookies continue to work. The weekly files remain as pre-upgrade snapshots. Direct production writes to one version of the API during the cutover. After cutover, rolling back to the old API would hide newer changes unless the current schedule is exported back to weekly files first.
 
-## Checking a change
+## Release checklist
 
-With Node.js 24 and pnpm installed, run:
+1. Run the API and browser checks with Node.js 24, pnpm, and OpenSSL available.
+2. Test Preview with a separate private Blob store. Make a sample booking, reload to confirm it persisted, reschedule it across a week boundary, and cancel it from the original browser. Verify that the freed slot can be booked again.
+3. Once Vercel reports success for the production commit, open both calendar views, check that the latest build is served, and verify that the calendar loads the shared schedule. Use test bookings for any write checks.
 
 ```sh
 pnpm install --frozen-lockfile
-node --experimental-test-module-mocks .check-bookings.mjs
+pnpm test
+pnpm exec playwright install chromium webkit
+pnpm test:browser
 ```
 
-The check uses in-memory storage and exercises legacy migration, names, owner-only changes, and conflicts during concurrent reservations and cross-week moves.
+The API checks cover ownership, legacy bookings, concurrent updates, storage errors, and cancellation against the real Blob SDK with simulated HTTP responses. The browser checks use an isolated HTTPS fixture to exercise dragging, touch selection, names, rescheduling, and cancellation in Chromium and WebKit. They also check that a malformed response cannot report a false cancellation and that a successful cancellation stays visible if the calendar refresh fails.

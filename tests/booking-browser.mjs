@@ -250,6 +250,12 @@ for (const path of ['/timeline', '/']) {
     const newBooking = button(page, 'New booking');
     await button(page, /Sample member/).waitFor({ state: 'attached' });
     const previousLabel = await page.locator('#week').textContent();
+    const timeline = page.locator('.timeline-scroll');
+    let scrollTop;
+    if (path === '/timeline') {
+      await button(page, '18:00').click();
+      scrollTop = await timeline.evaluate(element => element.scrollTop);
+    }
     let release;
     const hold = new Promise(resolve => { release = resolve; });
     await page.route('**/api/bookings?start=' + followingMonday, async route => {
@@ -269,6 +275,7 @@ for (const path of ['/timeline', '/']) {
     await newBooking.click();
     assert.equal(await page.locator('#date').inputValue(), followingMonday);
     assert.equal(await page.locator('#status').isVisible(), false);
+    if (path === '/timeline') assert.equal(await timeline.evaluate(element => element.scrollTop), scrollTop);
     await button(page, 'Close').click();
     await button(page, 'Previous week').click();
     await button(page, /Sample member/).waitFor({ state: 'attached' });

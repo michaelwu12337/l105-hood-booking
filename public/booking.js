@@ -22,6 +22,7 @@ const timeRange = (start, end) => time(start) + '–' + time(end);
 let week = monday(today());
 let activeDay = today();
 let renderedWeek;
+let timelineScrollTop;
 let weekBookings = [];
 let renderedSignature;
 let requestVersion = 0;
@@ -94,6 +95,7 @@ async function load(mutationMessage = '') {
   const version = ++requestVersion;
   const requested = week;
   if (renderedWeek !== requested) {
+    timelineScrollTop = days.querySelector('.timeline-scroll')?.scrollTop ?? timelineScrollTop;
     ready = false;
     renderedWeek = undefined;
     weekBookings = [];
@@ -206,7 +208,7 @@ function setDragMode(enabled) {
 }
 
 function renderTimeline(current, bookings) {
-  const oldScroll = days.querySelector('.timeline-scroll')?.scrollTop;
+  const oldScroll = days.querySelector('.timeline-scroll')?.scrollTop ?? timelineScrollTop;
   const scroll = el('div', undefined, 'timeline-scroll');
   scroll.tabIndex = 0;
   scroll.setAttribute('aria-label', 'Weekly booking timeline, scroll down for later times');

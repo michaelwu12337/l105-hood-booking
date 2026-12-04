@@ -161,10 +161,10 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     watch(peer);
     await showNextWeek(peer, url);
     await button(peer, /Máire Test/).click();
-    assert.equal(await button(peer, 'Cancel booking').isVisible(), false);
-    assert.equal(await button(peer, 'Reschedule').isVisible(), false);
-    assert.equal(await button(peer, 'Change name').isVisible(), false);
-    await peer.close();
+    assert.equal(await button(peer, 'Cancel booking').isVisible(), true);
+    assert.equal(await button(peer, 'Reschedule').isVisible(), true);
+    assert.equal(await button(peer, 'Change name').isVisible(), true);
+    await button(peer, 'Close').click();
 
     await owned.click();
     await button(owner, 'Reschedule').click();
@@ -208,23 +208,31 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     assert.equal(await owner.getByLabel('Booking name').inputValue(), 'Máire Test');
     await button(owner, 'Close').click();
 
-    await showNextWeek(owner, url, '/');
-    const legacy = button(owner, /QA.*11:15–12:15 HKT.*Your booking/);
+    await showNextWeek(peer, url, '/');
+    const legacy = button(peer, /QA.*11:15–12:15 HKT/);
     await legacy.click();
     const legacyId = await legacy.getAttribute('data-booking-id');
-    await button(owner, 'Change name').click();
-    await dialog(owner, 'Change booking name').waitFor();
-    assert.equal(await owner.getByLabel('Name on the calendar').inputValue(), 'QA');
-    assert.equal(await owner.getByLabel('Date', { exact: true }).isVisible(), false);
-    await owner.getByLabel('Name on the calendar').fill('Quality Check');
-    await button(owner, 'Save name').click();
-    const renamed = button(owner, /Quality Check.*11:15–12:15 HKT.*Your booking/);
+    assert.ok(!(await legacy.getAttribute('aria-label')).includes('Your booking'));
+    await button(peer, 'Change name').click();
+    await dialog(peer, 'Change booking name').waitFor();
+    assert.equal(await peer.getByLabel('Name on the calendar').inputValue(), 'QA');
+    assert.equal(await peer.getByLabel('Date', { exact: true }).isVisible(), false);
+    await peer.getByLabel('Name on the calendar').fill('Quality Check');
+    await button(peer, 'Save name').click();
+    const renamed = button(peer, /Quality Check.*11:15–12:15 HKT/);
     await renamed.waitFor();
     assert.equal(await renamed.getAttribute('data-booking-id'), legacyId);
-    await notice(owner, 'Booking name changed to Quality Check.');
-    await (await openCancellation(owner, renamed)).click();
-    await notice(owner, 'Booking cancelled.');
+    await notice(peer, 'Booking name changed to Quality Check.');
+    await renamed.click();
+    await button(peer, 'Reschedule').click();
+    await peer.getByLabel('Date', { exact: true }).fill(followingMonday);
+    await button(peer, 'Save new time').click();
+    await notice(peer, 'Booking rescheduled.');
+    assert.equal(await renamed.getAttribute('data-booking-id'), legacyId);
+    await (await openCancellation(peer, renamed)).click();
+    await notice(peer, 'Booking cancelled.');
     await renamed.waitFor({ state: 'detached' });
+    await peer.close();
 
     const phone = await browser.newContext({ ...devices[device], ignoreHTTPSErrors: true });
     const mobile = await phone.newPage();

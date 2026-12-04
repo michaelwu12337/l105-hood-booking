@@ -1,6 +1,6 @@
 # L105 Hood Booking
 
-Lab members use the [weekly timetable](https://l105-hood-booking.vercel.app/timetable) to reserve the L105 tissue-culture hood. The calendar uses Hong Kong time. Select a free time or drag vertically to open the booking form. On a touchscreen, use **Drag to select** to select a longer range. Enter a booking name once to reuse it in that browser. Select **Now** to jump to the current Hong Kong time. Select an existing booking from the browser profile that created it to change the name, reschedule, or cancel.
+Lab members use the [weekly timetable](https://l105-hood-booking.vercel.app/timetable) to reserve the L105 tissue-culture hood. The calendar uses Hong Kong time. Select a free time or drag vertically to open the booking form. On a touchscreen, use **Drag to select** to select a longer range. Enter a booking name once to reuse it in that browser. Select **Now** to jump to the current Hong Kong time. Anyone with the timetable link can select a booking to change the name, reschedule, or cancel.
 
 ## Editing the site
 
@@ -16,7 +16,7 @@ The first successful mutation imports the legacy weekly files into one private s
 ## Release checklist
 
 1. Run the API and browser checks with Node.js 24, pnpm, and OpenSSL available.
-2. Test Preview with a separate private Blob store. Make a sample booking, reload to confirm it persisted, reschedule it across a week boundary, and cancel it from the original browser. Verify that the freed slot can be booked again.
+2. Test Preview with a separate private Blob store. Make a sample booking, reload to confirm it persisted, reschedule it across a week boundary, and cancel it from a second browser. Verify that the freed slot can be booked again.
 3. Once Vercel reports success for the production commit, open both calendar views, check that the latest build is served, and verify that the calendar loads the shared schedule. Use test bookings for any write checks.
 
 ```sh
@@ -26,4 +26,4 @@ pnpm exec playwright install chromium webkit
 pnpm test:browser
 ```
 
-The API checks cover ownership, legacy bookings, concurrent updates, storage errors, and cancellation against the real Blob SDK with simulated HTTP responses. The browser checks use an isolated HTTPS fixture to exercise dragging, touch selection, names, rescheduling, and cancellation in Chromium and WebKit. They also check that a malformed response cannot report a false cancellation and that a successful cancellation stays visible if the calendar refresh fails.
+The API checks cover public editing, booking attribution, legacy bookings, concurrent updates, storage errors, and cancellation against the real Blob SDK with simulated HTTP responses. The browser checks use an isolated HTTPS fixture to exercise dragging, touch selection, names, rescheduling, and cancellation in Chromium and WebKit. They also check that a malformed response cannot report a false cancellation and that a successful cancellation stays visible if the calendar refresh fails.

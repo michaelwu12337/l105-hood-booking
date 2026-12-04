@@ -300,11 +300,11 @@ for (const path of ['/timetable', '/']) {
     const hold = new Promise(resolve => { release = resolve; });
     const offlineWeek = async route => {
       const request = route.request();
-      if (request.method() !== 'POST' || request.postDataJSON()?.start !== followingMonday) return route.fallback();
+      if (request.method() !== 'GET' || new URL(request.url()).searchParams.get('start') !== followingMonday) return route.fallback();
       await hold;
       await route.fulfill({ status: 503, json: { message: 'Offline week' } });
     };
-    await page.route('**/api/bookings', offlineWeek);
+    await page.route('**/api/bookings?start=*', offlineWeek);
     await button(page, 'Next week').click();
     await page.getByText('Loading bookings…', { exact: true }).waitFor();
     assert.notEqual(await page.locator('#week').textContent(), previousLabel);
@@ -313,7 +313,7 @@ for (const path of ['/timetable', '/']) {
     release();
     await notice(page, 'Offline week');
     assert.equal(await newBooking.isDisabled(), true);
-    await page.unroute('**/api/bookings', offlineWeek);
+    await page.unroute('**/api/bookings?start=*', offlineWeek);
     await button(page, 'Refresh').click();
     await newBooking.click();
     assert.equal(await page.locator('#date').inputValue(), followingMonday);
@@ -379,7 +379,7 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
 });
 
 
-test('two browsers share the click counter and an overlapping save refreshes without polling', async t => {
+test('only saved changes increase the shared count and conflicts still refresh without polling', async t => {
   const url = await fixture(t);
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -393,9 +393,12 @@ test('two browsers share the click counter and an overlapping save refreshes wit
   await showNextWeek(first, url);
   await showNextWeek(second, url);
   const count = async expected => {
-    await second.getByText(expected + '/200 clicks per week', { exact: true }).waitFor();
+    await second.getByText(expected + '/200 booking changes this week', { exact: true }).waitFor();
   };
-  await count(4);
+  await count(0);
+  await button(second, 'Refresh').click();
+  await second.locator('#days[aria-busy="false"]').waitFor();
+  await count(0);
 
   for (const [page, name] of [[first, 'First browser'], [second, 'Second browser']]) {
     await button(page, 'New booking').click();
@@ -404,7 +407,7 @@ test('two browsers share the click counter and an overlapping save refreshes wit
     await page.getByLabel('End (HKT)').selectOption('600');
     await page.getByLabel('Name on the calendar').fill(name);
   }
-  assert.deepEqual(requests, ['POST', 'POST']);
+  assert.deepEqual(requests, ['GET', 'GET', 'GET']);
   await button(first, 'Book hood').click();
   await notice(first, 'Booking confirmed.');
   await button(second, 'Book hood').click();
@@ -412,7 +415,7 @@ test('two browsers share the click counter and an overlapping save refreshes wit
   assert.equal(await second.getByLabel('Name on the calendar').inputValue(), 'Second browser');
   assert.equal(await second.getByLabel('Start (HKT)').inputValue(), '540');
   await track(second, nextTuesday).getByText('First browser', { exact: true }).waitFor();
-  await count(6);
+  await count(1);
   await button(second, 'Close').click();
 
   await second.clock.fastForward(120000);
@@ -421,8 +424,8 @@ test('two browsers share the click counter and an overlapping save refreshes wit
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await button(second, '09:00').click();
-  assert.deepEqual(requests, ['POST', 'POST', 'POST']);
-  await count(6);
+  assert.deepEqual(requests, ['GET', 'GET', 'GET', 'POST']);
+  await count(1);
 
   const staleCancel = await openCancellation(second, button(second, /First browser/));
   const confirmedCancel = await openCancellation(first, button(first, /First browser/));
@@ -434,8 +437,9 @@ test('two browsers share the click counter and an overlapping save refreshes wit
   await button(second, 'Close').click();
   await second.getByText('Cancelled · First browser', { exact: true }).waitFor();
   assert.equal(await track(second, nextTuesday).getByText('First browser', { exact: true }).count(), 0);
-  await count(8);
+  await count(2);
   await button(second, 'Refresh').click();
-  await count(9);
-  assert.deepEqual(requests, ['POST', 'POST', 'POST', 'DELETE', 'POST']);
+  await second.locator('#days[aria-busy="false"]').waitFor();
+  await count(2);
+  assert.deepEqual(requests, ['GET', 'GET', 'GET', 'POST', 'DELETE', 'GET']);
 });

@@ -37,7 +37,7 @@ let currentBooking;
 let dialogMode;
 let staleDialog = false;
 let savedNames = readNames();
-let weeklyClicks;
+let weeklyChanges;
 
 function el(tag, text, className) {
   const element = document.createElement(tag);
@@ -63,14 +63,14 @@ async function api(method, body, start = week) {
   const path = '/api/bookings' + (method === 'GET' ? '?start=' + encodeURIComponent(start) : '');
   const response = await fetch(path, options);
   const result = await response.json().catch(() => null);
-  if (result?.clicks) showClickCount(result.clicks);
+  if (result?.clicks) showChangeCount(result.clicks);
   if (!response.ok) {
     throw Object.assign(Error(result?.message || 'Could not update the schedule. Please try again.'), {
       code: result?.code, schedule: result?.schedule
     });
   }
 
-  const isWeekRead = method === 'GET' || body?.action === 'view-week';
+  const isWeekRead = method === 'GET';
   const confirmed = isWeekRead ? Array.isArray(result?.bookings)
     : method === 'DELETE' ? result?.cancelled === true
     : method === 'PATCH' ? result?.id === body.id && (body.name === undefined || result.name === body.name)
@@ -82,14 +82,14 @@ async function api(method, body, start = week) {
   return result;
 }
 
-function showClickCount(clicks) {
-  if (clicks && (!weeklyClicks || clicks.week > weeklyClicks.week ||
-      (clicks.week === weeklyClicks.week && clicks.count >= weeklyClicks.count))) {
-    weeklyClicks = clicks;
+function showChangeCount(clicks) {
+  if (clicks && (!weeklyChanges || clicks.week > weeklyChanges.week ||
+      (clicks.week === weeklyChanges.week && clicks.count >= weeklyChanges.count))) {
+    weeklyChanges = clicks;
   }
-  const count = weeklyClicks?.week >= monday(today()) ? weeklyClicks.count : 0;
+  const count = weeklyChanges?.week >= monday(today()) ? weeklyChanges.count : 0;
   const counter = $('weekly-clicks');
-  const text = count + '/200 clicks per week';
+  const text = count + '/200 booking changes this week';
   if (counter.textContent !== text) counter.textContent = text;
 }
 
@@ -181,7 +181,7 @@ function displayWeek(requested, bookings) {
   }
 }
 
-async function load({ counted = true, mutationMessage = '' } = {}) {
+async function load(mutationMessage = '') {
   if (drag || dialog.open || (busy && !mutationMessage)) return;
   const version = ++requestVersion;
   const requested = week;
@@ -200,7 +200,7 @@ async function load({ counted = true, mutationMessage = '' } = {}) {
   days.setAttribute('aria-busy', 'true');
   $('refresh').disabled = true;
   try {
-    const read = () => counted ? api('POST', { action: 'view-week', start: requested }) : api('GET', null, requested);
+    const read = () => api('GET', null, requested);
     // Serialise initial requests from two tabs so a newly issued owner cookie is shared.
     const result = !ready && navigator.locks ? await navigator.locks.request('l105-booking-session', read) : await read();
     if (version !== requestVersion || drag || dialog.open || (busy && !mutationMessage)) return;
@@ -326,7 +326,7 @@ function refreshCurrentTime() {
 }
 
 function tickCurrentTime() {
-  showClickCount();
+  showChangeCount();
   refreshCurrentTime();
   setTimeout(tickCurrentTime, 60000 - Date.now() % 60000);
 }
@@ -730,7 +730,8 @@ form.onsubmit = async event => {
       week = resultWeek;
       activeDay = slot.day;
     }
-    const message = isCancel ? 'Booking cancelled.' : isRename ? 'Booking name changed to ' + name + '.'
+    const message = result.unchanged ? 'No booking changes to save.'
+      : isCancel ? 'Booking cancelled.' : isRename ? 'Booking name changed to ' + name + '.'
       : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') + summary(slot.day, slot.start, slot.end);
     status(message);
     if (Array.isArray(result.schedule?.bookings)) {
@@ -740,7 +741,7 @@ form.onsubmit = async event => {
         if (isCancel) displayWeek(renderedWeek, weekBookings.filter(booking => booking.id !== payload.id));
         if (isRename) displayWeek(renderedWeek, weekBookings.map(booking => booking.id === payload.id ? { ...booking, name } : booking));
       }
-      await load({ counted: false, mutationMessage: message });
+      await load(message);
     }
     if (!isCancel && !isRename && timelineView) {
       const scroll = days.querySelector('.timeline-scroll');
@@ -780,7 +781,7 @@ load();
 tickCurrentTime();
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
-    showClickCount();
+    showChangeCount();
     refreshCurrentTime();
   }
 });

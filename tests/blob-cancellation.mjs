@@ -91,7 +91,7 @@ async function verify(t, { weakEvenWithIdentity = false, race = false } = {}) {
   assert.equal(activity.history.length, 1);
   assert.equal(type, 'cancelled');
   assert.deepEqual(before, { day, start_min: target.start_min, end_min: target.end_min, name: target.name });
-  assert.deepEqual(Object.values(activity.clicks), [1]);
+  assert.deepEqual(Object.values(activity.bookingChanges), [1]);
   assert.equal(wireReads, race ? 2 : 1);
   assert.equal(headReads, race ? 2 : Number(weakEvenWithIdentity));
 }

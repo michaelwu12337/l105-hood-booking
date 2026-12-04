@@ -1,0 +1,37 @@
+name: Verify the published calendar
+on:
+  push:
+    branches: [qa/published-calendar-dec04]
+permissions:
+  contents: read
+jobs:
+  production:
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { os: windows-2025, profile: chrome }
+          - { os: windows-2025, profile: edge }
+          - { os: windows-2025, profile: firefox }
+          - { os: macos-15, profile: webkit }
+          - { os: macos-15, profile: iphone }
+          - { os: macos-15, profile: android }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --global pnpm@10
+      - run: pnpm install --frozen-lockfile
+      - if: matrix.profile == 'firefox'
+        run: pnpm exec playwright install firefox
+      - if: matrix.profile == 'webkit' || matrix.profile == 'iphone'
+        run: pnpm exec playwright install webkit
+      - name: Test production directly
+        run: node tests/live-check.mjs ${{ matrix.profile }}
+      - name: Test production over verified WireGuard egress
+        if: '${{ !cancelled() }}'
+        run: node tests/vpn-check.mjs ${{ matrix.profile }}

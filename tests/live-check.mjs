@@ -18,7 +18,8 @@ const proxy = process.env.BOOKING_TEST_PROXY;
 const browser = await engine.launch({ ...launch, ...(proxy ? { proxy: { server: proxy } } : {}) });
 const owner = await browser.newContext(device ? devices[device] : {});
 const other = await browser.newContext();
-const page = await owner.newPage();
+let page = await owner.newPage();
+const creator = page;
 page.setDefaultTimeout(18000);
 const observer = await other.newPage();
 const name = 'Release check ' + randomUUID().slice(0, 12);
@@ -32,7 +33,7 @@ const read = (tab, date) => tab.evaluate(async d => {
 }, date);
 const btn = (tab, selector) => device && tab === page ? tab.locator(selector).tap() : tab.locator(selector).click();
 const find = async (tab, date) => (await read(tab, date)).find(b => b.name === name);
-const owned = page.locator('button[data-booking-id].mine').filter({ hasText: name });
+const bookingButton = () => page.locator('button[data-booking-id]').filter({hasText:name});
 async function shared(date, expected, previous) {
   for (let i = 0; i < 8; i++) {
     const found = await find(observer, date);
@@ -66,13 +67,30 @@ async function submit(method) {
   await page.locator('#booking-dialog').waitFor({ state: 'hidden' });
   await page.locator('#days[aria-busy="false"]').waitFor();
 }
+async function visitDate(date) {
+  await page.goto(origin + '/timeline');
+  const target = new Date(date);
+  target.setUTCDate(target.getUTCDate() - (target.getUTCDay() + 6) % 7);
+  const targetWeek = target.toISOString().slice(0,10);
+  for (let weeks = 0; weeks < 20; weeks++) {
+    await page.locator('#days[aria-busy="false"] .timeline-grid').waitFor();
+    const displayed = await page.locator('.timeline-track').first().getAttribute('data-day');
+    if (displayed === targetWeek) {
+      if (device) await btn(page, '#day-picker [data-day="' + date + '"]');
+      return;
+    }
+    assert(displayed < targetWeek, 'Skipped the chosen week');
+    await btn(page, '#next');
+  }
+  throw Error('Target week did not load');
+}
 try {
   const entry = await page.goto(origin + '/timeline');
   assert.equal(entry.status(), 200);
   assert.equal(page.url(), origin + '/timetable');
   const js = Buffer.from(await page.evaluate(async () => (await fetch('/booking.js', {cache:'no-store'})).text()));
-  assert.equal(createHash('sha1').update('blob ' + js.length + '\0').update(js).digest('hex'), '355479eb6510d4b41f2b44c6486cd6ebb0ea1064');
-  console.log('Verified the current timetable build 355479eb6');
+  assert.equal(createHash('sha1').update('blob ' + js.length + '\0').update(js).digest('hex'), '156a422618500e89c84363c148a962f2c20488a8');
+  console.log('Verified published shared-edit build 156a422618');
   console.log(profile, 'version', browser.version(), 'entry', entry.headers()['x-vercel-id']?.split('::')[0]);
   await observer.goto(origin + '/');
   await page.locator('#days[aria-busy="false"] .timeline-grid').waitFor();
@@ -84,43 +102,36 @@ try {
   await page.locator('#custom-name').fill(name);
   await setFields(first);
   await submit('POST');
-  await owned.waitFor();
+  await bookingButton().waitFor();
   await shared(day, first);
   console.log('Created and visible to a separate browser session');
-  await (device ? owned.tap() : owned.click());
+  const guest = await browser.newContext(device ? devices[device] : {});
+  page = await guest.newPage();
+  page.setDefaultTimeout(18000);
+  await visitDate(day);
+  const visible = await find(page, day);
+  assert(visible && !visible.mine, 'Editor must be a different browser profile');
+  await (device ? bookingButton().tap() : bookingButton().click());
   await btn(page, '#edit');
   await setFields(second);
   await submit('PATCH');
-  await owned.waitFor();
+  await bookingButton().waitFor();
   await shared(nextDay, second, day);
   console.log('Moved across weeks; original slot released');
-  await page.reload();
-  await btn(page, '#next');
-  // Reopen the target week through normal navigation after a fresh visit.
-  const targetMonday = new Date(nextDay);
-  targetMonday.setUTCDate(targetMonday.getUTCDate() - (targetMonday.getUTCDay() + 6) % 7);
-  for (let weeks = 0; ; weeks++) {
-    assert(weeks < 20, 'Target week did not load');
-    await page.locator('#days[aria-busy="false"] .timeline-grid').waitFor();
-    const firstDisplayed = await page.locator('.timeline-track').first().getAttribute('data-day');
-    if (firstDisplayed === targetMonday.toISOString().slice(0, 10)) break;
-    assert(firstDisplayed < nextDay, 'Unexpected week after reload');
-    await btn(page, '#next');
-  }
-  if (device) await btn(page, '#day-picker [data-day="' + nextDay + '"]');
-  await (device ? owned.tap() : owned.click());
+  await visitDate(nextDay);
+  await (device ? bookingButton().tap() : bookingButton().click());
   await btn(page, '#cancel');
   await submit('DELETE');
-  await owned.waitFor({ state: 'detached' });
+  await bookingButton().waitFor({ state: 'detached' });
   await shared(nextDay, null, day);
   console.log('Cancelled after reload; both weeks clear for a separate browser session');
 } finally {
   try {
     for (const date of [day, nextDay]) {
-      const booking = await find(page, date);
+      const booking = await find(creator, date);
       if (!booking) continue;
       assert(booking.mine && booking.name === name);
-      const http = await page.evaluate(async b => (await fetch('/api/bookings', {
+      const http = await creator.evaluate(async b => (await fetch('/api/bookings', {
         method: 'DELETE', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: b.id, day: b.day, start: b.start_min, end: b.end_min })
       })).status, booking);

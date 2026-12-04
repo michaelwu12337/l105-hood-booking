@@ -3,15 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { _android, request } from 'playwright';
 
 const origin = 'https://l105-hood-booking.vercel.app';
+_android.setDefaultTimeout(30000);
 const phone = (await _android.devices())[0];
+console.log('Connected to Android via adb');
 assert(phone, 'Android emulator is required');
 const profile = 'Android Chrome';
 const device = true;
 const proxy = process.env.BOOKING_TEST_PROXY;
 const owner = await phone.launchBrowser({
-  pkg: 'com.android.chrome',
-  args: ['--no-first-run', ...(proxy ? ['--proxy-server=' + proxy.replace('127.0.0.1','10.0.2.2')] : ['--no-proxy-server'])]
+  pkg: 'com.android.chrome', hasTouch: true, isMobile: true,
+  args: ['--no-first-run','--disable-fre', ...(proxy ? ['--proxy-server=' + proxy.replace('127.0.0.1','10.0.2.2')] : ['--no-proxy-server'])]
 });
+console.log('Connected to Android Chrome');
 const page = await owner.newPage();
 page.setDefaultTimeout(25000);
 const observer = await request.newContext(proxy ? { proxy: { server: proxy } } : {});

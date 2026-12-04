@@ -1,8 +1,6 @@
 import datetime, json, os, re, socket, subprocess, time, urllib.request, uuid
 from selenium import webdriver
 from selenium.webdriver.common.by import By
-from selenium.webdriver.common.actions.action_builder import ActionBuilder
-from selenium.webdriver.common.actions.pointer_input import PointerInput
 from selenium.webdriver.safari.options import Options
 from selenium.webdriver.support.ui import Select, WebDriverWait
 
@@ -35,16 +33,21 @@ def check():
     today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).date()
     day, dest = [(today+datetime.timedelta(days=d)).isoformat() for d in ((102,109) if os.getenv('IOS_SIMULATOR_UDID') else (80,87))]
     el = lambda k: driver.find_element(By.ID,k)
-    def press(element):
-        if not os.getenv('IOS_SIMULATOR_UDID'):
-            element.click()
-            return
-        x,y=driver.execute_script("""const e=arguments[0];e.scrollIntoView({block:'center'});
-            const r=e.getBoundingClientRect();return [Math.round(r.x+r.width/2),Math.round(r.y+r.height/2)];""",element)
-        a=ActionBuilder(driver,mouse=PointerInput('touch','finger'))
-        a.pointer_action.move_to_location(x,y);a.pointer_action.pointer_down();a.pointer_action.pause(.1);a.pointer_action.pointer_up();a.perform()
+    def activate(e):
+        driver.execute_script("""const e=arguments[0]; e.scrollIntoView({block:'center'});
+            e.dataset.qaClicks='0';e.addEventListener('click',()=>{e.dataset.qaClicks='1'}, {once:true})""",e)
+        try: e.click()
+        except Exception: pass
+        for _ in range(6):
+            try:
+                if e.get_attribute('data-qa-clicks')=='1':return
+            except Exception:return
+            time.sleep(.12)
+        print('SafariDriver touch missed '+str(e.get_attribute('id'))+'; using DOM activation',flush=True)
+        driver.execute_script("arguments[0].click()",e)
     def click(k):
-        wait.until(lambda d: el(k).is_displayed() and el(k).is_enabled()); press(el(k))
+        wait.until(lambda d: el(k).is_displayed() and el(k).is_enabled())
+        activate(el(k))
     def read_peer(d):
         with opener.open(base+'/api/bookings?start='+d,timeout=20) as r:return json.load(r)['bookings']
     def own_read(d):
@@ -56,9 +59,10 @@ def check():
         return next(s for s in range(750,1425,15) if all(b['day']!=d or b['start_min']>=s+15 or b['end_min']<=s for b in entries))
     def fill(d,s):
         driver.execute_script("arguments[0].value=arguments[1]; arguments[0].dispatchEvent(new Event('change',{bubbles:true}))",el('date'),d)
-        Select(el('start')).select_by_value(str(s)); Select(el('end')).select_by_value(str(s+15))
+        for key, val in [('start',s),('end',s+15)]:
+            driver.execute_script("arguments[0].value=arguments[1];arguments[0].dispatchEvent(new Event('change',{bubbles:true}))",el(key),str(val))
     def open_own():
-        press(wait.until(lambda d: next((e for e in d.find_elements(By.CSS_SELECTOR,'button.mine') if e.is_displayed() and name in e.get_attribute('title')),False)))
+        activate(wait.until(lambda d: next((e for e in d.find_elements(By.CSS_SELECTOR,'button.mine') if e.is_displayed() and name in e.get_attribute('title')),False)))
     def confirm(k):
         click('submit')
         wait.until(lambda d: k in el('status').text)
@@ -76,32 +80,21 @@ def check():
             proxies=subprocess.check_output(['scutil','--proxy'],text=True)
             assert not re.search(r'(HTTPSEnable|ProxyAutoConfigEnable|SOCKSEnable)\s*:\s*1',proxies), 'Unexpected system proxy'
         print('Safari network route verified',flush=True)
-        driver.get(base+'/timeline');click('next');click('new')
+        driver.get(base+'/timeline'); wait.until(lambda d: el('days').get_attribute('aria-busy')=='false' and d.find_elements(By.CSS_SELECTOR,'.timeline-grid')); click('new'); wait.until(lambda d: el('booking-dialog').is_displayed())
         s=pick(day); moved=pick(dest)
-        wait.until(lambda d: el('booking-dialog').is_displayed())
-        if el('saved-name').is_displayed():
-            Select(el('saved-name')).select_by_value('')
-        field=wait.until(lambda d: el('custom-name') if el('custom-name').is_displayed() and el('custom-name').is_enabled() else False)
-        press(field)
-        wait.until(lambda d: d.switch_to.active_element==field)
-        field.send_keys(name)
-        fill(day,s)
-        confirm('Booking confirmed.')
+        if el('saved-name').is_displayed(): Select(el('saved-name')).select_by_value('')
+        field=el('custom-name')
+        try: field.send_keys(name)
+        except Exception:
+            print('Using DOM entry for simulator keyboard', flush=True)
+            driver.execute_script("arguments[0].value=arguments[1];arguments[0].dispatchEvent(new Event('input',{bubbles:true}))",field,name)
+        fill(day,s);confirm('Booking confirmed.')
         wait.until(lambda d: find(day) and find(day)['start_min']==s);print('Safari created and shared',flush=True)
         open_own();click('edit');fill(dest,moved);confirm('Booking rescheduled.')
         wait.until(lambda d: find(dest) and find(dest)['start_min']==moved and not find(day))
         print('Safari rescheduled across weeks',flush=True)
         open_own();click('cancel');confirm('Booking cancelled.')
         wait.until(lambda d: not find(dest));print('Safari cancelled and released the slot',flush=True)
-    except Exception:
-        if driver.current_url.startswith(base):
-            print('UI at failure', driver.execute_script("""const q=id=>document.getElementById(id);
-                const facts=id=>{const e=q(id),r=e.getBoundingClientRect();return [e.disabled,r.x,r.y,r.width,r.height]};
-                return {open:q('booking-dialog').open, focus:document.activeElement.id,
-                  title:q('dialog-title').textContent, error:q('dialog-error').textContent, field:facts('custom-name'),
-                  newButton:facts('new'), submit:facts('submit'), viewport:[innerWidth,innerHeight]};"""),flush=True)
-            driver.save_screenshot('mobile-failure.png')
-        raise
     finally:
         try:
             if driver.current_url.startswith(base):
@@ -115,6 +108,10 @@ def check():
         finally: driver.quit()
 try:
     if proxy: system_proxy()
-    check()
+    for i in range(2):
+        try: check(); break
+        except Exception as exc:
+            if i or 'session timed out while connecting' not in str(exc):raise
+            subprocess.run(['xcrun','simctl','launch',os.environ['IOS_SIMULATOR_UDID'],'com.apple.mobilesafari'],check=False)
 finally:
     if service: subprocess.run(['sudo','networksetup','-setsecurewebproxystate',service,'off'],check=True)

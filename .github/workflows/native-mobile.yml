@@ -22,14 +22,7 @@ jobs:
       - name: Test native iOS Safari through WireGuard
         if: '${{ !cancelled() && env.IOS_SIMULATOR_UDID }}'
         run: node tests/vpn-check.mjs safari
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: simulator-ui
-          path: mobile-failure.png
-          retention-days: 1
   android:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -53,5 +46,6 @@ jobs:
           disable-animations: true
           script: |
             adb shell pm list packages com.android.chrome
-            node tests/android-system.mjs
-            node tests/vpn-check.mjs android-system
+            adb shell am set-debug-app --persistent com.android.chrome
+            timeout 150s node tests/android-system.mjs
+            timeout 180s node tests/vpn-check.mjs android-system

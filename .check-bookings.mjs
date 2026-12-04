@@ -56,10 +56,10 @@ const day = week(0);
 const nextWeek = week(1);
 const unrelatedWeek = week(2);
 const origin = 'https://l105-hood-booking.vercel.app';
-const send = (method, cookie, body, start = day) => api.fetch(new Request(origin + '/api/bookings?start=' + start, {
+const send = (method, cookie, body, start = day, requestOrigin = origin) => api.fetch(new Request(origin + '/api/bookings?start=' + start, {
   method,
   headers: {
-    origin,
+    origin: requestOrigin,
     ...(cookie ? { cookie } : {}),
     ...(body ? { 'Content-Type': 'application/json' } : {})
   },
@@ -93,8 +93,9 @@ assert.equal((await send('POST', a, { ...slot, name: '123' })).status, 400);
 
 const previous = { day, start: 705, end: 720 };
 const move = { id, previous, day: nextWeek, start: 810, end: 840 };
-assert.equal((await send('DELETE', other, { id, day })).status, 404);
-assert.equal((await send('PATCH', other, move)).status, 404);
+assert.equal((await send('POST', null, slot)).status, 401);
+assert.equal((await send('DELETE', other, { id, day }, day, 'https://other-site.test')).status, 403);
+assert.equal((await send('PATCH', other, move, day, 'https://other-site.test')).status, 403);
 
 failNextWrite = true;
 const consoleError = mock.method(console, 'error', () => {});
@@ -104,15 +105,15 @@ assert.equal((await bookings(winner)).find(booking => booking.id === id).start_m
 assert.deepEqual(await bookings(winner, nextWeek), []);
 
 const contest = await Promise.all([
-  send('PATCH', winner, move),
+  send('PATCH', null, move),
   send('POST', other, { ...move, name: '李小明' })
 ]);
 assert.deepEqual(contest.map(response => response.status), contest[0].status === 200 ? [200, 409] : [409, 201]);
 if (contest[0].status === 409) {
   const blocker = (await contest[1].json()).id;
   assert.ok((await bookings(winner)).some(booking => booking.id === id));
-  assert.equal((await send('DELETE', other, { id: blocker, day: nextWeek })).status, 200);
-  assert.equal((await send('PATCH', winner, move)).status, 200);
+  assert.equal((await send('DELETE', null, { id: blocker, day: nextWeek })).status, 200);
+  assert.equal((await send('PATCH', other, move)).status, 200);
 }
 assert.equal((await bookings(winner)).some(booking => booking.id === id), false);
 assert.deepEqual(await bookings(winner, nextWeek),
@@ -123,7 +124,7 @@ assert.equal((await send('DELETE', winner, { id, ...previous })).status, 409);
 const movedSlot = { day: nextWeek, start: 810, end: 840 };
 assert.equal((await send('PATCH', winner, { ...move, previous: movedSlot, start: 825, end: 855 })).status, 200);
 assert.equal((await send('DELETE', winner, { id, ...movedSlot })).status, 409);
-assert.equal((await send('DELETE', winner, { id, day: nextWeek, start: 825, end: 855 })).status, 200);
+assert.equal((await send('DELETE', null, { id, day: nextWeek, start: 825, end: 855 })).status, 200);
 assert.deepEqual(await bookings(other, nextWeek), []);
 const rebooked = await send('POST', other, { name: 'Another member', day: nextWeek, start: 825, end: 855 });
 assert.equal(rebooked.status, 201);
@@ -131,9 +132,8 @@ assert.equal((await send('DELETE', other, { id: (await rebooked.json()).id, day:
 assert.deepEqual(await bookings(a), [visibleLegacy]);
 const oldName = { day, start: 510, end: 540, name: 'QA' };
 const rename = { id: legacy.id, day, start: 510, end: 540, name: '  Quality Check  ', previous: oldName };
-assert.equal((await send('PATCH', b, rename)).status, 404);
 assert.equal((await send('PATCH', a, { ...rename, name: '123' })).status, 400);
-const renamed = await send('PATCH', a, rename);
+const renamed = await send('PATCH', b, rename);
 assert.equal(renamed.status, 200);
 assert.deepEqual(await renamed.json(), { id: legacy.id, name: 'Quality Check' });
 assert.deepEqual(await bookings(a), [{ ...visibleLegacy, name: 'Quality Check' }]);
@@ -142,4 +142,4 @@ assert.equal((await send('PATCH', a, { ...rename, name: 'Stale edit' })).status,
 assert.equal((await send('DELETE', a, { id: legacy.id, day })).status, 200);
 assert.deepEqual(await bookings(a), []);
 assert.deepEqual(JSON.parse(files.get(legacyPath(day)).data), [legacy]);
-console.log('Passed legacy migration, names, isolated owners, cancellation, and atomic moves with concurrent conflicts.');
+console.log('Passed legacy migration, names, public editing, cancellation, and atomic moves with concurrent conflicts.');

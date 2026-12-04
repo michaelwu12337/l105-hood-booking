@@ -534,7 +534,7 @@ function setDialog(mode, description) {
   }
   $('time-fields').hidden = !(create || edit);
   for (const id of ['date', 'start', 'end']) $(id).disabled = !(create || edit);
-  $('edit').hidden = !(view && currentBooking?.mine);
+  $('edit').hidden = !view;
   $('cancel').hidden = $('edit').hidden;
   $('rename').hidden = $('edit').hidden;
   $('submit').hidden = view;
@@ -559,8 +559,8 @@ function openNew(slot) {
 function openBooking(booking) {
   currentBooking = booking;
   const { day, start, end } = snapshot(booking);
-  const ownership = booking.mine ? 'Your booking' : 'Booking changes are available from the browser profile used to make it.';
-  setDialog('view', booking.name + '\n' + summary(day, start, end) + '\n' + ownership);
+  const ownership = booking.mine ? '\nYour booking' : '';
+  setDialog('view', booking.name + '\n' + summary(day, start, end) + ownership);
 }
 
 function canCreate() {

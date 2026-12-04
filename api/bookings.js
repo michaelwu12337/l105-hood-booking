@@ -115,9 +115,9 @@ function checkAvailability(entries, day, start, end, ignoredId) {
   }
 }
 
-function ownedBooking(entries, id, owner, previous) {
-  const booking = entries.find(b => b.id === id && b.owner === owner);
-  if (!booking) throw new BookingError(404, 'Open the browser profile used to make this booking, or check whether it was cancelled.');
+function currentBooking(entries, id, previous) {
+  const booking = entries.find(b => b.id === id);
+  if (!booking) throw new BookingError(404, 'This booking is no longer on the timetable.');
   if (booking.day !== previous.day ||
       (previous.start !== undefined && booking.start_min !== previous.start) ||
       (previous.end !== undefined && booking.end_min !== previous.end) ||
@@ -156,7 +156,7 @@ async function handle(request) {
 
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
   if (request.headers.get('origin') !== url.origin) throw new BookingError(403, 'Open the booking page to change a reservation.');
-  if (!known) throw new BookingError(401, 'Allow cookies and reload the calendar to book.');
+  if (request.method === 'POST' && !known) throw new BookingError(401, 'Allow cookies and reload the calendar to book.');
   if (!request.headers.get('content-type')?.startsWith('application/json')) throw new BookingError(415, 'Expected JSON.');
   const raw = await request.text();
   if (raw.length > 1200) throw new BookingError(413, 'Booking details are too long.');
@@ -167,7 +167,7 @@ async function handle(request) {
   if (request.method === 'DELETE') {
     if (typeof id !== 'string') throw new BookingError(400, 'Choose a booking to cancel.');
     await changeSchedule(entries => {
-      const booking = ownedBooking(entries, id, owner, body);
+      const booking = currentBooking(entries, id, body);
       return entries.filter(b => b !== booking);
     });
     return json({ cancelled: true });
@@ -184,7 +184,7 @@ async function handle(request) {
     if (!renameOnly) validateTime(day, start, end);
 
     await changeSchedule(entries => {
-      const booking = ownedBooking(entries, id, owner, previous);
+      const booking = currentBooking(entries, id, previous);
       if (!renameOnly) checkAvailability(entries, day, start, end, id);
       const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }) };
       return entries.map(b => b === booking ? updated : b);

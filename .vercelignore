@@ -1,0 +1,4 @@
+.check-bookings.mjs
+node_modules
+.env*
+.vercel

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><meta name="viewport" content="width=device-width,initial-scale=1"><title>L105 Hood Booking · Timeline</title>
+<style>
+:root{color-scheme:light;--ink:#1b2945;--dim:#495c7c;--paper:#eef3fc;--line:#ccd8ee;--accent:#203fa4;--dark:#16295b}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.45 system-ui,sans-serif}main{width:min(1200px,100%);margin:auto;padding:clamp(16px,4vw,48px)}header{background:radial-gradient(ellipse at 96% 0%,#3f60ba,transparent 65%),var(--dark);color:white;border-radius:22px;padding:clamp(20px,4vw,38px);margin-bottom:22px}h1,h2,p{margin:0}h1{font-size:clamp(2rem,5vw,3.4rem);letter-spacing:-.055em}header p{color:#e2eafa}small,.muted{font-size:.875rem;color:var(--dim)}header small{color:#ccd9ff;text-transform:uppercase;letter-spacing:.12em;font-weight:700}
+section{background:#fff;border:1px solid var(--line);border-radius:17px;padding:clamp(14px,2.5vw,24px);margin-top:14px}h2{font-size:1.2rem}.bar,.nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.bar{justify-content:space-between;margin-bottom:15px}.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}.day{background:#f5f8ff;border:1px solid var(--line);border-radius:12px;min-height:120px;padding:7px;min-width:0}.day h3{font-size:.9rem;margin:0 0 7px}.today{border-color:var(--accent)}.entry{--slot-bg:#e9edf5;--slot-edge:#657390;--slot-text:#24334e;background:var(--slot-bg);color:var(--slot-text);border:1px solid #23345422;border-inline-start:5px solid var(--slot-edge);border-radius:9px;padding:8px;margin:6px 0;overflow-wrap:anywhere}.entry strong{font-size:.88rem;display:block;font-variant-numeric:tabular-nums;white-space:nowrap}.entry span{font-size:.875rem;display:block;font-weight:700}.entry .own{font-size:.78rem;font-weight:600;line-height:1.35}.entry .cancel{color:var(--slot-text)}.empty{font-size:.875rem;color:var(--dim)}form{display:grid;grid-template-columns:1.35fr repeat(3,1fr) auto;gap:10px;align-items:end;margin-top:12px}label{display:grid;gap:5px;font-weight:650;font-size:.9rem;min-width:0}button,input,select{font:inherit;min-height:42px;border:1px solid var(--line);border-radius:9px;background:white;color:var(--ink);padding:7px 10px;min-width:0}button{cursor:pointer;font-weight:650}button:hover{background:#e8eeff}button:disabled{opacity:.6;cursor:not-allowed}.primary{background:var(--accent);color:white;border-color:var(--accent)}.primary:hover{background:#142d84}.cancel{font-size:.875rem;min-height:34px;margin-top:5px;padding:3px 6px}button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #4c64bc;outline-offset:2px}#status{margin-top:10px;min-height:1.45em}.error{color:#982d23}footer{margin-top:14px}
+@media(max-width:900px){.days{grid-template-columns:repeat(4,minmax(0,1fr))}form{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:540px){.days{grid-template-columns:1fr}.day{min-height:0} .nav button{padding-inline:8px}}
+</style><style>
+main{width:min(1940px,100%);padding:clamp(14px,2vw,30px)}
+.quick-book{position:fixed;inset:auto;margin:0;width:min(315px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);overflow:auto;border:1px solid #a7bce4;border-radius:15px;padding:17px;background:#fff;color:var(--ink);box-shadow:0 12px 35px #172a5c36}
+.quick-book::backdrop{background:#152e5017}.quick-book p{margin-top:5px}.quick-book form{display:grid;grid-template-columns:minmax(0,1fr);margin-top:11px}.quick-book input{width:100%}
+.quick-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}.quick-error{color:#982d23;font-size:.875rem;margin:0!important}.quick-error:empty{display:none}
+.timeline-wrap{display:block}.timeline-scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:#fff;overscroll-behavior-x:contain}.timeline-scroll:focus-visible{outline:3px solid #4c64bc;outline-offset:2px}
+.timeline-grid{--date-width:108px;--hour:90px;width:calc(var(--date-width) + 24 * var(--hour))}
+.timeline-row{display:grid;grid-template-columns:var(--date-width) minmax(0,1fr);min-height:56px;border-bottom:1px solid var(--line)}
+.timeline-row:last-child{border-bottom:0}.timeline-head{min-height:40px;background:#e5edff}.timeline-date{position:sticky;left:0;z-index:2;display:flex;align-items:center;padding:0 9px;background:#edf2ff;border-right:1px solid #b7c8e9;font-weight:750;font-size:.86rem;box-shadow:4px 0 8px #14295b10}
+.timeline-today .timeline-date{background:#d7e6ff;color:#173c92}.timeline-ticks{display:grid;grid-template-columns:repeat(24,1fr);align-items:center}.timeline-ticks span{font-size:.875rem;padding-left:7px;font-variant-numeric:tabular-nums}
+.timeline-track{position:relative;background:repeating-linear-gradient(90deg,#cedaf0 0 1px,transparent 1px var(--hour)),repeating-linear-gradient(90deg,#e8eef9 0 1px,transparent 1px calc(var(--hour)/2))}.timeline-today .timeline-track{background-color:#f7faff}
+.timeline-booking{--slot-bg:#e9edf5;--slot-edge:#657390;--slot-text:#24334e;position:absolute;top:7px;height:41px;min-height:0;overflow:hidden;white-space:nowrap;text-overflow:clip;font-size:.83rem;text-align:center;padding:0 2px;background:var(--slot-bg);border:1px solid var(--slot-edge);border-inline-start:4px solid var(--slot-edge);color:var(--slot-text);border-radius:7px}
+.timeline-track{cursor:crosshair;user-select:none}.timeline-booking{cursor:pointer}.timeline-draft{position:absolute;z-index:1;top:6px;height:44px;pointer-events:none;background:#bdcff6;border:2px dashed #254eab;border-radius:7px;color:#182b60;font-size:.82rem;font-weight:750;white-space:nowrap;overflow:hidden;padding:10px 3px}.timeline-draft.bad{background:#f8d9d5;border-color:#a33124;color:#73251c}.timeline-draft.chosen{background:#dce8ff;border-style:solid}.timeline-booking:hover{background:var(--slot-bg);filter:brightness(.94)}.timeline-booking:focus-visible{z-index:1;outline-offset:-2px}.timeline-jumps,.timeline-detail{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 10px}.timeline-detail{margin:10px 0 0;min-height:34px;font-size:.9rem}.view-link{color:#e2eafa;display:inline-block;margin-top:10px}.view-link:focus-visible{outline-color:#fff}
+@media(max-width:540px){.timeline-grid{--date-width:86px;--hour:74px}.timeline-date{font-size:.82rem;padding:0 7px}}
+</style></head><body><main>
+<header><small>Official lab booking calendar</small><h1>L105 Hood Booking</h1><p>Tissue-culture hood · Hong Kong time</p><a class="view-link" href="/">Open original calendar view</a></header>
+<section aria-labelledby="schedule"><div class="bar"><div><h2 id="schedule">Weekly timeline</h2><p id="week" class="muted" aria-live="polite"></p><p class="muted">Dates down the left, time of day across the top. Drag across an empty row to select a time.</p></div><div class="nav"><button id="prev">Previous</button><button id="now">This week</button><button id="next">Next</button></div></div><div id="days" class="timeline-wrap" aria-busy="true"></div></section>
+<section aria-labelledby="create"><h2 id="create">Book a slot</h2><p class="muted">Everyone with the link can view and book the hood. Use initials only. Keep this browser and profile to cancel your booking.</p>
+<form id="form"><label>Initials<input id="name" autocomplete="off" maxlength="5" required placeholder="e.g. GW"></label><label>Date<input type="date" id="date" required></label><label>Start<select id="start" required></select></label><label>End<select id="end" required></select></label><button id="book" class="primary" disabled>Book hood</button></form><p id="status" aria-live="polite"></p></section>
+<footer class="muted">Reserve the L105 tissue-culture hood here. All bookings use Hong Kong time.</footer>
+<dialog id="quick" class="quick-book" aria-labelledby="quick-title" aria-describedby="quick-summary">
+<h2 id="quick-title">Book this time</h2><p id="quick-summary" class="muted"></p>
+<form id="quick-form"><label>Initials<input id="quick-name" autocomplete="off" maxlength="5" required placeholder="e.g. GW"></label>
+<p id="quick-error" class="quick-error" aria-live="polite"></p><div class="quick-actions"><button type="button" id="quick-dismiss">Cancel</button><button class="primary" id="quick-book">Book hood</button></div></form></dialog><script>
+'use strict';
+const $=id=>document.getElementById(id), DAY=86400000, today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10), add=(d,n)=>new Date(Date.parse(d)+n*DAY).toISOString().slice(0,10), monday=d=>add(d,-((new Date(d).getUTCDay()+6)%7));
+const time=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0'), dateLabel=(d,options)=>new Intl.DateTimeFormat('en-HK',{...options,timeZone:'UTC'}).format(new Date(d));
+let week=monday(today()), version=0, ready=false,busy=false,activeDrag=null,selectedSlot=null;
+function bookingColor(name){
+ const initials=name.normalize('NFKC').trim().toUpperCase();
+ if(initials==='RESERVED')return null;
+ let hash=2166136261;
+ for(const ch of initials)hash=Math.imul(hash^ch.codePointAt(0),16777619);
+ hash=(hash^(hash>>>16))>>>0;
+ const hue=hash%360, saturation=66+(Math.floor(hash/360)%17), lightness=87+(Math.floor(hash/6120)%5);
+ return ['hsl('+hue+' '+saturation+'% '+lightness+'%)','hsl('+hue+' 57% 39%)','hsl('+hue+' 64% 21%)'];
+}
+const el=(tag,txt,cls)=>{const node=document.createElement(tag);if(txt!==undefined)node.textContent=txt;if(cls)node.className=cls;return node};
+function status(msg,error=false){$('status').textContent=msg;$('status').className=error?'error':''}
+function toggle(){ $('book').disabled=!ready||busy }
+for(let m=0;m<=1440;m+=15){if(m<1440)$('start').add(new Option(time(m),m));if(m>0)$('end').add(new Option(time(m),m))}
+$('start').value=540;$('end').value=600;$('date').min=today();$('date').value=today();
+$('start').onchange=()=>{if(+$('end').value<=+$('start').value)$('end').value=Math.min(1440,+$('start').value+30)};
+async function api(method,body,current=week){const opts={method,cache:'no-store'};if(body){opts.headers={'Content-Type':'application/json'};opts.body=JSON.stringify(body)}
+const res=await fetch('/api/bookings'+(method==='GET'?'?start='+encodeURIComponent(current):''),opts);
+let data;try{data=await res.json()}catch{throw Error('Could not load the schedule. Refresh the page and try again.')}
+if(!res.ok)throw Error(data.message||'Could not update the schedule.');return data;}
+function slotBounds(start,end){ return [start/14.4,(end-start)/14.4]; }
+function dragRange(anchor,cursor){
+ const step=15, floor=x=>Math.floor(x/step)*step, ceil=x=>Math.ceil(x/step)*step;
+ const near=x=>Math.max(0,Math.min(1440,Math.round(x/step)*step));
+ const limit=x=>Math.max(0,Math.min(1440,x));
+ anchor=limit(anchor);cursor=limit(cursor);
+ if(cursor<anchor){const end=Math.max(15,ceil(anchor));return [Math.min(near(cursor),end-step),end];}
+ const start=Math.min(1425,floor(anchor));
+ return [start,Math.max(start+step,near(cursor))];
+}
+function slotIssue(d,start,end,slots,now=new Date(Date.now()+28800000).toISOString()){
+ const day=now.slice(0,10), minute=+now.slice(11,13)*60 + +now.slice(14,16);
+ if(d<day || (d===day && start<minute))return 'Choose a time that hasn’t passed.';
+ if(slots.some(b=>b.start_min<end&&b.end_min>start))return 'That range overlaps a booking. Drag across a free time range.';
+ return '';
+}
+function slotMarker(track,start,end,invalid=false,done=false){
+ const box=el('div',time(start)+'–'+time(end),'timeline-draft'+(invalid?' bad':'')+(done?' chosen':''));
+ const [left,width]=slotBounds(start,end);
+ box.style.left=left+'%';box.style.width=width+'%';box.setAttribute('aria-hidden','true');
+ track.append(box);return box;
+}
+function setupDrag(track,scroll,d,slots,detail){
+ track.addEventListener('pointerdown',e=>{
+  if(!e.isPrimary || e.button!==0 || e.pointerType==='touch' || e.target.closest('button') || activeDrag || busy)return;
+  e.preventDefault();
+  const pointer=e.pointerId, toMinute=x=>{const box=track.getBoundingClientRect();return (x-box.left)*1440/box.width};
+  const anchor=toMinute(e.clientX), startX=e.clientX;
+  let x=startX,moved=false,mark=null,raf=0;
+  function range(){return dragRange(anchor,moved?toMinute(x):anchor)}
+  function paint(){
+   mark?.remove();const [a,b]=range();mark=slotMarker(track,a,b,!!slotIssue(d,a,b,slots));
+  }
+  function autoScroll(){
+   const box=scroll.getBoundingClientRect();
+   const dateWidth=scroll.querySelector('.timeline-date')?.getBoundingClientRect().width||0;
+   const delta=x>box.right-28?8:(x<box.left+dateWidth+24?-8:0);
+   if(moved&&delta){
+    const before=scroll.scrollLeft;scroll.scrollLeft+=delta;if(before!==scroll.scrollLeft)paint();
+   }
+   raf=requestAnimationFrame(autoScroll);
+  }
+  function move(ev){if(ev.pointerId!==pointer)return;x=ev.clientX;if(Math.abs(x-startX)>3)moved=true;paint()}
+  function stop(ev,commit){
+   if(ev&&ev.pointerId!==pointer)return;
+   if(ev&&commit){x=ev.clientX;if(Math.abs(x-startX)>3)moved=true;}
+   cancelAnimationFrame(raf);
+   track.removeEventListener('pointermove',move);
+   track.removeEventListener('pointerup',up);
+   track.removeEventListener('pointercancel',abort);
+   track.removeEventListener('lostpointercapture',abort);
+   if(track.hasPointerCapture(pointer))track.releasePointerCapture(pointer);
+   activeDrag=null;mark?.remove();
+   if(!commit)return;
+   const [a,b]=range(), problem=slotIssue(d,a,b,slots);
+   if(problem){detail.textContent=problem;return;}
+   scroll.querySelectorAll('.timeline-draft.chosen').forEach(n=>n.remove());
+   selectedSlot={day:d,start:a,end:b};
+   const choice=slotMarker(track,a,b,false,true);
+   $('date').value=d;$('start').value=a;$('end').value=b;
+   const summary=dateLabel(d,{weekday:'short',day:'numeric',month:'short'})+' · '+time(a)+'–'+time(b)+' HKT';
+   detail.textContent='Selected '+summary+'. Confirm to book.';
+   status('Selected '+summary+'. Select Book hood to confirm.');
+   openQuickBooking(choice.getBoundingClientRect(),summary);
+  }
+  const up=ev=>stop(ev,true), abort=ev=>stop(ev,false);
+  activeDrag={cancel:()=>stop(null,false)};
+  track.setPointerCapture(pointer);
+  track.addEventListener('pointermove',move);
+  track.addEventListener('pointerup',up);
+  track.addEventListener('pointercancel',abort);
+  track.addEventListener('lostpointercapture',abort);
+  paint();raf=requestAnimationFrame(autoScroll);
+ });
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&activeDrag){e.preventDefault();activeDrag.cancel();}});
+function renderTimeline(current,bookings,days){
+ const previous=days.querySelector('.timeline-scroll');
+ const savedScroll=previous?.scrollLeft;
+ const selectedId=$('slot-detail')?.dataset.bookingId;
+ const scroll=el('div',undefined,'timeline-scroll');
+ scroll.setAttribute('tabindex','0');
+ scroll.setAttribute('aria-label','Weekly timeline, scroll horizontally for all 24 hours');
+ const grid=el('div',undefined,'timeline-grid'), head=el('div',undefined,'timeline-row timeline-head');
+ head.append(el('div','Date','timeline-date'));
+ const ticks=el('div',undefined,'timeline-ticks');
+ for(let h=0;h<24;h++)ticks.append(el('span',time(h*60)));
+ head.append(ticks);grid.append(head);
+ const detail=el('div',undefined,'timeline-detail');
+ detail.id='slot-detail';detail.setAttribute('aria-live','polite');
+ detail.textContent='Drag an empty range to select a slot. Select an existing booking to see its details.';
+ function show(b){
+  detail.dataset.bookingId=b.id;
+  detail.replaceChildren(el('strong',b.name+' · '+dateLabel(b.day,{weekday:'short',day:'numeric',month:'short'})+' · '+time(b.start_min)+'–'+time(b.end_min)+' HKT'));
+  if(b.mine){const c=el('button','Cancel my booking','cancel');c.onclick=()=>cancel(b,c);detail.append(c)}
+ }
+ for(let i=0;i<7;i++){
+  const d=add(current,i), row=el('div',undefined,'timeline-row'+(d===today()?' timeline-today':''));
+  const label=el('div',dateLabel(d,{weekday:'short',day:'numeric',month:'short'}),'timeline-date');
+  const track=el('div',undefined,'timeline-track');
+  const slots=bookings.filter(b=>b.day===d);
+  track.setAttribute('aria-label',label.textContent+(slots.length?', '+slots.length+' bookings':', no bookings'));
+  for(const b of slots){
+   const btn=el('button',b.name,'timeline-booking'), [left,width]=slotBounds(b.start_min,b.end_min);
+   const full=b.name+' · '+time(b.start_min)+'–'+time(b.end_min)+(b.mine?' · Your booking':'');
+   btn.style.left=left+'%';btn.style.width=width+'%';
+   const colors=bookingColor(b.name);
+   if(colors) ['--slot-bg','--slot-edge','--slot-text'].forEach((key,i)=>btn.style.setProperty(key,colors[i]));
+   btn.title=full;btn.setAttribute('aria-label',label.textContent+' · '+full);
+   btn.onclick=()=>show(b);
+   if(b.id===selectedId)show(b);
+   track.append(btn);
+  }
+  if(selectedSlot?.day===d&&!slotIssue(d,selectedSlot.start,selectedSlot.end,slots))slotMarker(track,selectedSlot.start,selectedSlot.end,false,true);
+  setupDrag(track,scroll,d,slots,detail);
+  row.append(label,track);grid.append(row);
+ }
+ scroll.append(grid);
+ const jump=el('div',undefined,'timeline-jumps');
+ for(const [label,h] of [['Midnight',0],['08:00',8],['18:00',18]]){
+  const btn=el('button',label);btn.onclick=()=>{scroll.scrollLeft=ticks.clientWidth*h/24};jump.append(btn);
+ }
+ days.replaceChildren(jump,scroll,detail);
+ scroll.scrollLeft=savedScroll??ticks.clientWidth/3;
+}
+function dialogPosition(anchor,w,h,vw,vh){
+ const safe=12,gap=10;
+ const clamp=(v,max)=>Math.max(safe,Math.min(v,Math.max(safe,max-safe)));
+ if(vw<620)return {left:clamp((vw-w)/2,vw-w),top:clamp(vh-h-safe,vh-h)};
+ const right=Math.min(vw,anchor.right),left=Math.max(safe,anchor.left);
+ if(right+gap+w<=vw-safe)return {left:right+gap,top:clamp(anchor.top,vh-h)};
+ if(left-gap-w>=safe)return {left:left-gap-w,top:clamp(anchor.top,vh-h)};
+ const top=anchor.bottom+gap+h<=vh-safe?anchor.bottom+gap:anchor.top-gap-h;
+ return {left:clamp((left+right-w)/2,vw-w),top:clamp(top,vh-h)};
+}
+let quickAnchor=null;
+function placeQuick(){
+ const box=$('quick');if(!box?.open||!quickAnchor)return;
+ const {left,top}=dialogPosition(quickAnchor,box.offsetWidth,box.offsetHeight,document.documentElement.clientWidth,window.innerHeight);
+ box.style.left=left+'px';box.style.top=top+'px';
+}
+function openQuickBooking(anchor,summary){
+ const box=$('quick');
+ if(!box || typeof box.showModal!=='function'){($('name').value.trim()?$('book'):$('name')).focus();return;}
+ quickAnchor=anchor;
+ $('quick-summary').textContent=summary;
+ $('quick-name').value=$('name').value;
+ $('quick-error').textContent='';
+ box.showModal();
+ placeQuick();
+ $('quick-name').focus({preventScroll:true});$('quick-name').select();
+}
+async function load(){
+ if(activeDrag||$('quick')?.open)return;
+ const seq=++version,current=week,days=$('days');days.setAttribute('aria-busy','true');
+ $('week').textContent=dateLabel(current,{day:'numeric',month:'short'})+' to '+dateLabel(add(current,6),{day:'numeric',month:'short',year:'numeric'});
+ try{
+ const data=await api('GET',null,current);if(seq!==version||activeDrag||$('quick')?.open)return;ready=true;
+ if(location.pathname.startsWith('/timeline')){renderTimeline(current,data.bookings,days);return;}
+ const columns=Array.from({length:7},(_,i)=>{
+ const day=add(current,i), col=el('div',undefined,'day'+(day===today()?' today':''));
+ col.append(el('h3',dateLabel(day,{weekday:'short',day:'numeric',month:'short'})));
+ const entries=data.bookings.filter(b=>b.day===day);
+ if(!entries.length)col.append(el('p','No bookings','empty'));
+ for(const b of entries){
+ const card=el('div',undefined,'entry');
+ const colors=bookingColor(b.name);
+ if(colors) ['--slot-bg','--slot-edge','--slot-text'].forEach((key,i)=>card.style.setProperty(key,colors[i]));
+ card.append(el('strong',time(b.start_min)+'–'+time(b.end_min)),el('span',b.name));
+ if(b.mine)card.append(el('span','Your booking','own'));
+ if(b.mine){const button=el('button','Cancel','cancel');button.setAttribute('aria-label','Cancel '+time(b.start_min)+' booking on '+day);button.onclick=()=>cancel(b,button);card.append(button)}
+ col.append(card);
+ }return col;
+ });days.replaceChildren(...columns);
+ }catch(e){if(seq!==version)return;ready=false;const note=el('p',e.message,'error');days.replaceChildren(note)}
+ finally{if(seq===version){days.setAttribute('aria-busy','false');toggle()}}
+}
+async function cancel(b,btn){if(!confirm('Cancel your '+time(b.start_min)+' booking on '+b.day+'?'))return;btn.disabled=true;
+ try{await api('DELETE',{id:b.id,day:b.day});status('Booking cancelled.');await load()}catch(e){status(e.message,true);btn.disabled=false}}
+$('prev').onclick=()=>{week=add(week,-7);load()};$('next').onclick=()=>{week=add(week,7);load()};$('now').onclick=()=>{week=monday(today());load()};
+async function saveBooking(selection,quick=false){
+ if(busy||!ready)return;
+ const box=$('quick');
+ busy=true;toggle();status('Saving…');
+ if(quick){$('quick-book').disabled=true;$('quick-dismiss').disabled=true;$('quick-error').textContent='Saving…';}
+ const {day}=selection;
+ try{
+  await api('POST',selection);
+  if(quick){$('name').value=selection.name;box.close();}
+  selectedSlot=null;week=monday(day);status('Booked. The shared schedule has been updated.');await load();
+ }catch(e){
+  status(e.message,true);
+  if(quick){$('quick-error').textContent=e.message;placeQuick();}
+  else await load();
+ }finally{busy=false;toggle();if(quick){$('quick-book').disabled=false;$('quick-dismiss').disabled=false;}}
+}
+$('form').onsubmit=e=>{e.preventDefault();saveBooking({day:$('date').value,name:$('name').value,start:+$('start').value,end:+$('end').value});};
+if($('quick')){
+ $('quick-form').onsubmit=e=>{e.preventDefault();if(selectedSlot)saveBooking({...selectedSlot,name:$('quick-name').value},true);};
+ $('quick-dismiss').onclick=()=>{if(!busy)$('quick').close();};
+ $('quick').addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+ $('quick').addEventListener('close',()=>{quickAnchor=null;if(!busy)load();});
+ window.addEventListener('resize',placeQuick);
+}
+load();setInterval(()=>{if(!document.hidden&&!busy)load()},30000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+</script></main></body></html>

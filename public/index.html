@@ -35,7 +35,7 @@
       <p id="status" role="status" hidden></p>
       <div id="days" aria-busy="true"><p class="loading">Loading bookings…</p></div>
     </section>
-    <p class="calendar-note muted">Anyone with the timetable link can change or cancel bookings.</p>
+    <p class="calendar-note muted">Anyone with the timetable link can change upcoming bookings or check out a booking in progress.</p>
   </main>
   <dialog id="booking-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-summary">
     <h2 id="dialog-title"></h2>
@@ -58,6 +58,7 @@
         <button id="cancel" type="button" class="danger-outline">Cancel booking</button>
         <button id="rename" type="button">Change name</button>
         <button id="edit" type="button" class="primary">Reschedule</button>
+        <button id="checkout" type="button" class="primary">Check out early</button>
         <button id="submit" class="primary" type="submit"></button>
       </div>
     </form>

@@ -85,9 +85,6 @@ async function changeSchedule(change, counter = 'bookingChanges') {
   // Keep the booking, history event and change count in one conditional write.
   // The activity row has no booking date, so older versions can still read the array.
   const actionId = randomUUID();
-  const now = Date.now();
-  const changedAt = new Date(now).toISOString();
-  const changeWeek = hkWeek(now);
   let result;
 
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -103,6 +100,9 @@ async function changeSchedule(change, counter = 'bookingChanges') {
     const activity = activityOf(rows);
     if (activity?.recentActions.includes(actionId)) return result;
     const entries = rows.filter(row => row.kind !== activityKind);
+    const now = Date.now();
+    const changedAt = new Date(now).toISOString();
+    const changeWeek = hkWeek(now);
     let update;
     try {
       update = change(entries, changedAt);
@@ -156,14 +156,15 @@ function weekData(rows, start, owner) {
   };
 }
 
-function validateTime(day, start, end) {
+const startOfDay = day => Date.parse(day + 'T00:00:00+08:00');
+const minuteMs = 60000;
+
+function validateTime(day, start, end, changedAt) {
   if (!Number.isInteger(start) || !Number.isInteger(end) ||
       start < 0 || end > 1440 || start >= end || start % 15 || end % 15) {
     throw new BookingError(400, 'Choose a valid start and end in 15-minute steps.');
   }
-  const now = new Date(Date.now() + 8 * 3600000).toISOString();
-  const minute = +now.slice(11, 13) * 60 + +now.slice(14, 16);
-  if (day < now.slice(0, 10) || (day === now.slice(0, 10) && start < minute)) {
+  if (startOfDay(day) + start * minuteMs < Date.parse(changedAt)) {
     throw new BookingError(400, 'Choose a start time that hasn’t passed.');
   }
 }
@@ -186,6 +187,12 @@ function currentBooking(entries, id, previous) {
   return booking;
 }
 
+function requireUpcoming(booking, changedAt) {
+  if (startOfDay(booking.day) + booking.start_min * minuteMs <= Date.parse(changedAt)) {
+    throw new BookingError(409, 'This booking has already started. It can only be checked out while it is in progress.', 'booking-locked');
+  }
+}
+
 function bookingName(value) {
   const name = typeof value === 'string' ? value.trim().normalize('NFC') : '';
   if (name.length > 60 || !/\p{L}/u.test(name) || /\p{Cc}/u.test(name)) {
@@ -204,6 +211,7 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
   if (method === 'DELETE') {
     if (typeof id !== 'string') throw new BookingError(400, 'Choose a booking to cancel.');
     const booking = currentBooking(entries, id, body);
+    requireUpcoming(booking, changedAt);
     return {
       entries: entries.filter(b => b !== booking),
       event: { type: 'cancelled', changedAt, before: bookingSnapshot(booking) },
@@ -217,12 +225,26 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
         !Number.isInteger(previous.start) || !Number.isInteger(previous.end)) {
       throw new BookingError(400, 'Choose a booking to update.');
     }
+    const booking = currentBooking(entries, id, previous);
+    if (body.action === 'check-out') {
+      const minute = (Date.parse(changedAt) - startOfDay(booking.day)) / minuteMs;
+      if (booking.checkedOutAt || minute < booking.start_min || minute >= booking.end_min) {
+        throw new BookingError(409, 'Only a booking in progress can be checked out.', 'checkout-unavailable');
+      }
+      const updated = { ...booking, end_min: Math.max(booking.start_min + 1, Math.ceil(minute)), checkedOutAt: changedAt };
+      return {
+        entries: entries.map(b => b === booking ? updated : b),
+        event: { type: 'checked-out', changedAt, before: bookingSnapshot(booking), after: bookingSnapshot(updated) },
+        data: { id }
+      };
+    }
+
+    requireUpcoming(booking, changedAt);
     const name = body.name === undefined ? undefined : bookingName(body.name);
     const moved = day !== previous.day || start !== previous.start || end !== previous.end;
     const renameOnly = name !== undefined && !moved;
-    if (!renameOnly) validateTime(day, start, end);
+    if (!renameOnly) validateTime(day, start, end, changedAt);
 
-    const booking = currentBooking(entries, id, previous);
     const data = name === undefined ? { id } : { id, name };
     if (!moved && (name === undefined || name === booking.name)) return { data: { ...data, unchanged: true } };
     if (!renameOnly) checkAvailability(entries, day, start, end, id);
@@ -236,7 +258,7 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
     };
   }
 
-  validateTime(day, start, end);
+  validateTime(day, start, end, changedAt);
   const name = bookingName(body.name);
   checkAvailability(entries, day, start, end);
   const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end };

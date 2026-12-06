@@ -458,3 +458,41 @@ test('the shared total includes refreshes and saves without polling', async t =>
   await fresh.getByText('5 booking actions this week · 2 saved · 3 refreshes', { exact: true }).waitFor();
   assert.deepEqual(freshRequests, ['GET', 'POST']);
 });
+
+test('bookings turn read-only on the Hong Kong clock and can be checked out while in progress', async t => {
+  const url = await fixture(t);
+  let serverTime = Date.parse(nextMonday + 'T11:14:45+08:00');
+  t.mock.method(Date, 'now', () => serverTime);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  await page.clock.install({ time: serverTime });
+  await page.clock.pauseAt(serverTime + 5000);
+  const requests = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/bookings') requests.push(request.method());
+  });
+  await page.goto(url + '/timetable');
+  const past = button(page, /Sample member.*Past booking/);
+  assert.equal(await past.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(231, 233, 237)');
+  await past.click();
+  for (const action of ['Reschedule', 'Cancel booking', 'Change name', 'Check out early']) {
+    assert.equal(await button(page, action).isVisible(), false);
+  }
+  await button(page, 'Close').click();
+
+  await button(page, /11:15–12:15.*QA|QA.*11:15–12:15/).click();
+  assert.equal(await button(page, 'Reschedule').isVisible(), true);
+  serverTime = Date.parse(nextMonday + 'T11:35:00+08:00');
+  await page.clock.fastForward(21 * 60000);
+  await page.locator('#dialog-summary').getByText('In progress', { exact: false }).waitFor();
+  assert.equal(await button(page, 'Reschedule').isVisible(), false);
+  assert.deepEqual(requests, ['GET']);
+  await button(page, 'Check out early').click();
+  await button(page, 'Confirm checkout').click();
+  await notice(page, 'Checked out early.');
+  await page.getByText('Checked out early · QA', { exact: true }).waitFor();
+  assert.equal(await button(page, /QA.*11:15–11:35.*Past booking/).isVisible(), true);
+  assert.deepEqual(requests, ['GET', 'PATCH']);
+});

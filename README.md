@@ -6,7 +6,7 @@ The timetable loads when opened, when you select a different week, or when you c
 
 Below the timetable, **Weekly change history** shows cancellations and reschedules for the displayed week. A move between weeks appears in both weeks. History begins when this feature is deployed. **Scheduled hood time** totals active reservations by booking name for the same week.
 
-The shared **booking changes this week** counter increases once per saved creation, reschedule, cancellation, or name change. Opening the page, switching weeks, refreshing and rejected submissions leave the count unchanged. It resets each Monday at 00:00 Hong Kong time. The 200-change target is informational. Vercel measures usage separately.
+The shared **booking actions this week** counter shows saved creations, reschedules, cancellations and name changes, plus explicit refreshes. The **Refresh** button and a browser reload each count once. Opening the page normally, switching weeks and rejected submissions leave the total unchanged. The count resets each Monday at 00:00 Hong Kong time. Each recorded refresh adds one Blob write to the booking API request. Account-wide usage is available in the Vercel Usage dashboard.
 
 ## Editing the site
 

@@ -379,12 +379,13 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
 });
 
 
-test('only saved changes increase the shared count and conflicts still refresh without polling', async t => {
+test('the shared total includes refreshes and saves without polling', async t => {
   const url = await fixture(t);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const first = await browser.newPage({ ignoreHTTPSErrors: true });
   const second = await browser.newPage({ ignoreHTTPSErrors: true });
+  second.setDefaultTimeout(5000);
   await second.clock.install();
   const requests = [];
   second.on('request', request => {
@@ -392,13 +393,16 @@ test('only saved changes increase the shared count and conflicts still refresh w
   });
   await showNextWeek(first, url);
   await showNextWeek(second, url);
-  const count = async expected => {
-    await second.getByText(expected + '/200 booking changes this week', { exact: true }).waitFor();
+  const count = async (saved, refreshes) => {
+    const total = saved + refreshes;
+    const actions = total === 1 ? ' booking action' : ' booking actions';
+    await second.getByText(total + actions + ' this week · ' + saved + ' saved · ' +
+      refreshes + (refreshes === 1 ? ' refresh' : ' refreshes'), { exact: true }).waitFor();
   };
-  await count(0);
+  await count(0, 0);
   await button(second, 'Refresh').click();
   await second.locator('#days[aria-busy="false"]').waitFor();
-  await count(0);
+  await count(0, 1);
 
   for (const [page, name] of [[first, 'First browser'], [second, 'Second browser']]) {
     await button(page, 'New booking').click();
@@ -407,7 +411,7 @@ test('only saved changes increase the shared count and conflicts still refresh w
     await page.getByLabel('End (HKT)').selectOption('600');
     await page.getByLabel('Name on the calendar').fill(name);
   }
-  assert.deepEqual(requests, ['GET', 'GET', 'GET']);
+  assert.deepEqual(requests, ['GET', 'GET', 'POST']);
   await button(first, 'Book hood').click();
   await notice(first, 'Booking confirmed.');
   await button(second, 'Book hood').click();
@@ -415,7 +419,7 @@ test('only saved changes increase the shared count and conflicts still refresh w
   assert.equal(await second.getByLabel('Name on the calendar').inputValue(), 'Second browser');
   assert.equal(await second.getByLabel('Start (HKT)').inputValue(), '540');
   await track(second, nextTuesday).getByText('First browser', { exact: true }).waitFor();
-  await count(1);
+  await count(1, 1);
   await button(second, 'Close').click();
 
   await second.clock.fastForward(120000);
@@ -424,8 +428,8 @@ test('only saved changes increase the shared count and conflicts still refresh w
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await button(second, '09:00').click();
-  assert.deepEqual(requests, ['GET', 'GET', 'GET', 'POST']);
-  await count(1);
+  assert.deepEqual(requests, ['GET', 'GET', 'POST', 'POST']);
+  await count(1, 1);
 
   const staleCancel = await openCancellation(second, button(second, /First browser/));
   const confirmedCancel = await openCancellation(first, button(first, /First browser/));
@@ -437,9 +441,20 @@ test('only saved changes increase the shared count and conflicts still refresh w
   await button(second, 'Close').click();
   await second.getByText('Cancelled · First browser', { exact: true }).waitFor();
   assert.equal(await track(second, nextTuesday).getByText('First browser', { exact: true }).count(), 0);
-  await count(2);
+  await count(2, 1);
   await button(second, 'Refresh').click();
   await second.locator('#days[aria-busy="false"]').waitFor();
-  await count(2);
-  assert.deepEqual(requests, ['GET', 'GET', 'GET', 'POST', 'DELETE', 'GET']);
+  await count(2, 2);
+  assert.deepEqual(requests, ['GET', 'GET', 'POST', 'POST', 'DELETE', 'POST']);
+  const fresh = await browser.newPage({ ignoreHTTPSErrors: true });
+  fresh.setDefaultTimeout(5000);
+  const freshRequests = [];
+  fresh.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/bookings') freshRequests.push(request.method());
+  });
+  await fresh.goto(url);
+  await fresh.getByText('4 booking actions this week · 2 saved · 2 refreshes', { exact: true }).waitFor();
+  await fresh.reload();
+  await fresh.getByText('5 booking actions this week · 2 saved · 3 refreshes', { exact: true }).waitFor();
+  assert.deepEqual(freshRequests, ['GET', 'POST']);
 });

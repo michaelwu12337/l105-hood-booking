@@ -35,6 +35,7 @@ let dragMode = false;
 let releaseClickPending = false;
 let currentBooking;
 let dialogMode;
+let dialogBookingState;
 let staleDialog = false;
 let savedNames = readNames();
 let weeklyChanges;
@@ -107,15 +108,15 @@ function renderHistory(events) {
   const history = $('week-history');
   if (!history) return;
   if (!events.length) {
-    history.replaceChildren(el('p', 'No cancellations or reschedules recorded for this week.', 'muted'));
+    history.replaceChildren(el('p', 'No cancellations, reschedules or early checkouts this week.', 'muted'));
     return;
   }
   const list = el('ul', undefined, 'history-list');
   for (const event of events) {
     const item = el('li');
-    const rescheduled = event.type === 'rescheduled';
-    const title = el('strong', (rescheduled ? 'Rescheduled' : 'Cancelled') + ' · ' + event.before.name);
-    const times = historyLine(event.before) + (rescheduled ? ' → ' + historyLine(event.after) : '');
+    const action = { rescheduled: 'Rescheduled', cancelled: 'Cancelled', 'checked-out': 'Checked out early' }[event.type];
+    const title = el('strong', action + ' · ' + event.before.name);
+    const times = historyLine(event.before) + (event.after ? ' → ' + historyLine(event.after) : '');
     const changed = new Intl.DateTimeFormat('en-HK', {
       month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Hong_Kong'
     }).format(new Date(event.changedAt));
@@ -179,6 +180,7 @@ function displayWeek(requested, bookings) {
   renderedWeek = requested;
   renderedSignature = signature;
   weekBookings = bookings;
+  refreshBookingStates();
   renderHoodTime(bookings);
   if (focusedBooking) {
     const button = [...days.querySelectorAll('[data-booking-id]')]
@@ -266,6 +268,32 @@ function colorBooking(button, name) {
   button.style.setProperty('--slot-text', 'hsl(' + hue + ' 64% 21%)');
 }
 
+function bookingState(booking, now = Date.now()) {
+  const midnight = Date.parse(booking.day + 'T00:00:00+08:00');
+  if (booking.checkedOutAt || now >= midnight + booking.end_min * 60000) return 'past';
+  return now >= midnight + booking.start_min * 60000 ? 'in-progress' : 'upcoming';
+}
+
+const bookingStateLabel = {
+  'in-progress': 'In progress',
+  past: 'Past booking · read-only'
+};
+
+function refreshBookingStates() {
+  const now = Date.now();
+  const bookingsById = new Map(weekBookings.map(booking => [booking.id, booking]));
+  for (const button of days.querySelectorAll('[data-booking-id]')) {
+    const state = bookingState(bookingsById.get(button.dataset.bookingId), now);
+    if (button.dataset.bookingState === state) continue;
+    button.dataset.bookingState = state;
+    const base = button.dataset.bookingLabel;
+    button.setAttribute('aria-label', bookingStateLabel[state] ? base + ' · ' + bookingStateLabel[state] : base);
+  }
+  if (dialog.open && currentBooking && !busy && bookingState(currentBooking, now) !== dialogBookingState) {
+    openBooking(currentBooking);
+  }
+}
+
 function bookingButton(booking, className) {
   const range = timeRange(booking.start_min, booking.end_min);
   const button = el('button', undefined, className + (booking.mine ? ' mine' : ''));
@@ -273,7 +301,7 @@ function bookingButton(booking, className) {
   button.type = 'button';
   button.dataset.bookingId = booking.id;
   button.title = title;
-  button.setAttribute('aria-label', formatDate(booking.day, dayLabel) + ' · ' + title);
+  button.dataset.bookingLabel = formatDate(booking.day, dayLabel) + ' · ' + title;
   colorBooking(button, booking.name);
   button.onclick = () => openBooking(booking);
   return button;
@@ -337,6 +365,7 @@ function refreshCurrentTime() {
 function tickCurrentTime() {
   showChangeCount();
   refreshCurrentTime();
+  refreshBookingStates();
   setTimeout(tickCurrentTime, 60000 - Date.now() % 60000);
 }
 
@@ -383,6 +412,7 @@ function renderTimeline(current, bookings) {
         button.append(el('span', timeRange(booking.start_min, booking.end_min), 'booking-time'));
       }
       positionSlot(button, booking.start_min, booking.end_min);
+      if (booking.checkedOutAt) button.classList.add('checked-out');
       track.append(button);
     }
     track.addEventListener('pointerdown', event => startDrag(event, scroll, track, day, daySlots));
@@ -422,9 +452,7 @@ if (timelineView && matchMedia('(any-pointer: coarse)').matches) {
 }
 
 function slotIssue(day, start, end, bookings) {
-  const now = hktNow();
-  const minute = minuteOfDay(now);
-  if (day < now.slice(0, 10) || (day === now.slice(0, 10) && start < minute)) {
+  if (Date.parse(day + 'T00:00:00+08:00') + start * 60000 < Date.now()) {
     return 'Choose a start time that hasn’t passed.';
   }
   if (bookings.some(b => b.start_min < end && b.end_min > start)) {
@@ -607,7 +635,7 @@ function setTimes({ day, start, end }) {
 function defaultSlot() {
   const day = activeDay < today() ? today() : activeDay;
   const now = hktNow();
-  const next = Math.ceil(minuteOfDay(now) / step) * step;
+  const next = Math.ceil((minuteOfDay(now) + Number(now.slice(17, 23)) / 60) / step) * step;
   if (day === today() && next >= dayMinutes) return { day: addDays(day, 1), start: 540, end: 600 };
   const start = day === today() ? Math.max(540, next) : 540;
   return { day, start, end: Math.min(dayMinutes, start + 60) };
@@ -629,9 +657,10 @@ function setDialog(mode, description) {
   const rename = mode === 'rename';
   const view = mode === 'view';
   const cancel = mode === 'cancel';
+  const checkout = mode === 'checkout';
   $('dialog-title').textContent = {
     create: 'Confirm booking', edit: 'Reschedule booking', rename: 'Change booking name',
-    view: 'Booking details', cancel: 'Cancel this booking?'
+    view: 'Booking details', cancel: 'Cancel this booking?', checkout: 'Check out early?'
   }[mode];
   $('dialog-summary').textContent = description;
   $('dialog-error').textContent = '';
@@ -645,12 +674,16 @@ function setDialog(mode, description) {
   }
   $('time-fields').hidden = !(create || edit);
   for (const id of ['date', 'start', 'end']) $(id).disabled = !(create || edit);
-  $('edit').hidden = !view;
+  $('edit').hidden = !(view && dialogBookingState === 'upcoming');
   $('cancel').hidden = $('edit').hidden;
   $('rename').hidden = $('edit').hidden;
+  $('checkout').hidden = !(view && dialogBookingState === 'in-progress');
   $('submit').hidden = view;
   $('submit').disabled = false;
-  $('submit').textContent = { create: 'Book hood', edit: 'Save new time', rename: 'Save name', cancel: 'Yes, cancel booking' }[mode] || '';
+  $('submit').textContent = {
+    create: 'Book hood', edit: 'Save new time', rename: 'Save name',
+    cancel: 'Yes, cancel booking', checkout: 'Confirm checkout'
+  }[mode] || '';
   $('submit').className = cancel ? 'danger' : 'primary';
   $('dismiss').textContent = cancel ? 'Keep booking' : 'Close';
   if (!dialog.open) dialog.showModal();
@@ -672,7 +705,16 @@ function openBooking(booking) {
   currentBooking = booking;
   const { day, start, end } = snapshot(booking);
   const ownership = booking.mine ? '\nYour booking' : '';
-  setDialog('view', booking.name + '\n' + summary(day, start, end) + ownership);
+  dialogBookingState = bookingState(booking);
+  const stateLabel = bookingStateLabel[dialogBookingState];
+  const state = stateLabel ? '\n' + stateLabel : '';
+  setDialog('view', booking.name + '\n' + summary(day, start, end) + ownership + state);
+}
+
+function canChangeOpenBooking(expectedState) {
+  if (bookingState(currentBooking) === expectedState) return true;
+  openBooking(currentBooking);
+  return false;
 }
 
 function canCreate() {
@@ -681,21 +723,30 @@ function canCreate() {
 
 $('new').onclick = () => { if (!busy && canCreate()) openNew(defaultSlot()); };
 $('edit').onclick = () => {
+  if (!canChangeOpenBooking('upcoming')) return;
   const original = snapshot(currentBooking);
   setTimes(original);
   setDialog('edit', currentBooking.name + '\nCurrent time · ' + summary(original.day, original.start, original.end));
 };
 $('rename').onclick = () => {
+  if (!canChangeOpenBooking('upcoming')) return;
   const slot = snapshot(currentBooking);
   $('custom-name').value = currentBooking.name;
   setDialog('rename', summary(slot.day, slot.start, slot.end));
 };
 $('cancel').onclick = () => {
+  if (!canChangeOpenBooking('upcoming')) return;
   const slot = snapshot(currentBooking);
   setDialog('cancel', currentBooking.name + '\n' + summary(slot.day, slot.start, slot.end));
 };
+$('checkout').onclick = () => {
+  if (!canChangeOpenBooking('in-progress')) return;
+  const slot = snapshot(currentBooking);
+  setDialog('checkout', currentBooking.name + '\n' + summary(slot.day, slot.start, slot.end) +
+    '\nThe remaining time will become available.');
+};
 $('dismiss').onclick = () => {
-  if (dialogMode === 'cancel' && !staleDialog) openBooking(currentBooking);
+  if ((dialogMode === 'cancel' || dialogMode === 'checkout') && !staleDialog) openBooking(currentBooking);
   else dialog.close();
 };
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
@@ -707,9 +758,11 @@ form.onsubmit = async event => {
   const isCancel = dialogMode === 'cancel';
   const isCreate = dialogMode === 'create';
   const isRename = dialogMode === 'rename';
+  const isCheckout = dialogMode === 'checkout';
+  if (!isCreate && !canChangeOpenBooking(isCheckout ? 'in-progress' : 'upcoming')) return;
   const hasName = isCreate || isRename;
   const original = currentBooking && snapshot(currentBooking);
-  const slot = isCancel || isRename ? original :
+  const slot = isCancel || isRename || isCheckout ? original :
     { day: $('date').value, start: Number($('start').value), end: Number($('end').value) };
   const name = hasName ? ((isCreate && $('saved-name').value) || $('custom-name').value).trim().normalize('NFC') : '';
   const method = isCancel ? 'DELETE' : isCreate ? 'POST' : 'PATCH';
@@ -719,7 +772,8 @@ form.onsubmit = async event => {
     view: resultWeek,
     ...(!isCreate ? { id: currentBooking.id } : {}),
     ...(method === 'PATCH' ? { previous: { ...original, name: currentBooking.name } } : {}),
-    ...(hasName ? { name } : {})
+    ...(hasName ? { name } : {}),
+    ...(isCheckout ? { action: 'check-out' } : {})
   };
 
   busy = true;
@@ -728,7 +782,8 @@ form.onsubmit = async event => {
   const feedback = $('dialog-error');
   feedback.className = 'muted';
   feedback.textContent = {
-    cancel: 'Cancelling booking…', create: 'Saving booking…', rename: 'Saving name…', edit: 'Rescheduling booking…'
+    cancel: 'Cancelling booking…', create: 'Saving booking…', rename: 'Saving name…',
+    edit: 'Rescheduling booking…', checkout: 'Checking out…'
   }[dialogMode];
   try {
     const result = await api(method, payload);
@@ -739,7 +794,8 @@ form.onsubmit = async event => {
       week = resultWeek;
       activeDay = slot.day;
     }
-    const message = result.unchanged ? 'No booking changes to save.'
+    const message = isCheckout ? 'Checked out early.'
+      : result.unchanged ? 'No booking changes to save.'
       : isCancel ? 'Booking cancelled.' : isRename ? 'Booking name changed to ' + name + '.'
       : (isCreate ? 'Booking confirmed. ' : 'Booking rescheduled. ') + summary(slot.day, slot.start, slot.end);
     status(message);
@@ -752,7 +808,7 @@ form.onsubmit = async event => {
       }
       await load(message);
     }
-    if (!isCancel && !isRename && timelineView) {
+    if (!isCancel && !isRename && !isCheckout && timelineView) {
       const scroll = days.querySelector('.timeline-scroll');
       if (scroll) {
         const grid = scroll.querySelector('.timeline-grid');
@@ -768,7 +824,8 @@ form.onsubmit = async event => {
       acceptWeek(resultWeek, error.schedule);
       if (timelineView) jumpToMinute(Math.max(0, slot.start - 30));
     }
-    if (error.code === 'stale-booking' && Array.isArray(error.schedule?.bookings)) {
+    if (['stale-booking', 'booking-locked', 'checkout-unavailable'].includes(error.code) &&
+        Array.isArray(error.schedule?.bookings)) {
       week = monday(original.day);
       activeDay = original.day;
       acceptWeek(week, error.schedule);
@@ -792,5 +849,6 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     showChangeCount();
     refreshCurrentTime();
+    refreshBookingStates();
   }
 });

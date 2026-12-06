@@ -173,3 +173,17 @@ label input, label select { width: 100%; font-weight: 500; }
 .hood-totals th { font-size: .875rem; }
 .hood-totals tbody tr { border-top: 1px solid var(--line); }
 .hood-totals th:last-child, .hood-totals td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+
+:is(.booking, .list-booking)[data-booking-state="past"] {
+  color: #3f4650;
+  border-color: #838a94;
+  background: #e7e9ed;
+}
+.booking.checked-out { min-height: calc(var(--hour) / 4); }
+.booking[data-booking-state="in-progress"]:has(.booking-time)::after {
+  content: "In progress";
+  display: block;
+  font-size: .72rem;
+}
+.list-booking[data-booking-state="in-progress"]::after { content: " · In progress"; }
+.list-booking[data-booking-state="past"]::after { content: " · Past booking"; }

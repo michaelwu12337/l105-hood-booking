@@ -255,3 +255,43 @@ assert.deepEqual((await nextWeekWrite.json()).clicks, { week: '2025-05-12', coun
 assert.deepEqual((await readWeek(b)).history, cancelledHistory);
 clock.mock.restore();
 console.log('Passed booking, history, saved changes and refreshes, retries, and Hong Kong week rollover checks.');
+
+const pastBooking = { id: randomUUID(), owner, day, start_min: 510, end_min: 540, name: 'Completed' };
+const running = { ...pastBooking, id: randomUUID(), start_min: 555, end_min: 615, name: 'Current' };
+const futureBooking = { ...pastBooking, id: randomUUID(), start_min: 630, end_min: 660, name: 'Upcoming' };
+seed(schedulePath, [pastBooking, running, futureBooking]);
+const localTime = (hour, minute) => Date.parse(day + 'T00:00:00+08:00') + (hour * 60 + minute) * 60000;
+let checkTime = localTime(9, 14);
+const checkoutClock = mock.method(Date, 'now', () => checkTime);
+const changeDetails = booking => {
+  const { id, day, start_min: start, end_min: end, name } = booking;
+  return { id, day, start, end, previous: { day, start, end, name }, view: day };
+};
+const checkout = details => send('PATCH', b, { ...details, action: 'check-out' });
+const original = files.get(schedulePath);
+assert.equal((await checkout(changeDetails(running))).status, 409);
+checkTime = localTime(9, 15);
+for (const booking of [pastBooking, running]) {
+  const details = changeDetails(booking);
+  assert.equal((await send('DELETE', a, details)).status, 409);
+  assert.equal((await send('PATCH', a, { ...details, name: 'Renamed' })).status, 409);
+  assert.equal((await send('PATCH', a, { ...details, day: nextWeek })).status, 409);
+}
+assert.equal((await checkout(changeDetails(pastBooking))).status, 409);
+assert.equal(files.get(schedulePath), original);
+
+checkTime = localTime(9, 34) + 1000;
+const checkedOut = await checkout(changeDetails(running));
+assert.equal(checkedOut.status, 200);
+const afterCheckout = await checkedOut.json();
+assert.equal(afterCheckout.clicks.count, 1);
+assert.deepEqual(afterCheckout.schedule.history.map(event => event.type), ['checked-out']);
+const shortened = afterCheckout.schedule.bookings.find(booking => booking.id === running.id);
+assert.equal(shortened.checkedOutAt, new Date(checkTime).toISOString());
+assert.equal(shortened.end_min, 575);
+assert.equal((await checkout(changeDetails(shortened))).status, 409);
+assert.equal((await send('POST', a, { day, start: 570, end: 585, name: 'Overlaps' })).status, 400);
+assert.equal((await send('POST', a, { day, start: 585, end: 615, name: 'Replacement' })).status, 201);
+assert.equal((await readWeek(b)).clicks.count, 2);
+checkoutClock.mock.restore();
+console.log('Passed started-booking locks, early checkout, and reuse of released time.');

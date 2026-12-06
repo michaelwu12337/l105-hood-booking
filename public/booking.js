@@ -70,7 +70,7 @@ async function api(method, body, start = week) {
     });
   }
 
-  const isWeekRead = method === 'GET';
+  const isWeekRead = method === 'GET' || body?.action === 'refresh-week';
   const confirmed = isWeekRead ? Array.isArray(result?.bookings)
     : method === 'DELETE' ? result?.cancelled === true
     : method === 'PATCH' ? result?.id === body.id && (body.name === undefined || result.name === body.name)
@@ -82,14 +82,20 @@ async function api(method, body, start = week) {
   return result;
 }
 
+const activityTotal = activity => activity.count + (activity.refreshes ?? 0);
+
 function showChangeCount(clicks) {
   if (clicks && (!weeklyChanges || clicks.week > weeklyChanges.week ||
-      (clicks.week === weeklyChanges.week && clicks.count >= weeklyChanges.count))) {
+      (clicks.week === weeklyChanges.week && activityTotal(clicks) >= activityTotal(weeklyChanges)))) {
     weeklyChanges = clicks;
   }
-  const count = weeklyChanges?.week >= monday(today()) ? weeklyChanges.count : 0;
+  if (!weeklyChanges) return;
+  const current = weeklyChanges.week >= monday(today()) ? weeklyChanges : { count: 0, refreshes: 0 };
+  const refreshes = current.refreshes ?? 0;
+  const total = activityTotal(current);
   const counter = $('weekly-clicks');
-  const text = count + '/200 booking changes this week';
+  const text = total + (total === 1 ? ' booking action' : ' booking actions') + ' this week · ' +
+    current.count + ' saved · ' + refreshes + (refreshes === 1 ? ' refresh' : ' refreshes');
   if (counter.textContent !== text) counter.textContent = text;
 }
 
@@ -181,7 +187,7 @@ function displayWeek(requested, bookings) {
   }
 }
 
-async function load(mutationMessage = '') {
+async function load(mutationMessage = '', refresh = false) {
   if (drag || dialog.open || (busy && !mutationMessage)) return;
   const version = ++requestVersion;
   const requested = week;
@@ -200,13 +206,16 @@ async function load(mutationMessage = '') {
   days.setAttribute('aria-busy', 'true');
   $('refresh').disabled = true;
   try {
-    const read = () => api('GET', null, requested);
+    const read = () => refresh
+      ? api('POST', { action: 'refresh-week', start: requested })
+      : api('GET', null, requested);
     // Serialise initial requests from two tabs so a newly issued owner cookie is shared.
     const result = !ready && navigator.locks ? await navigator.locks.request('l105-booking-session', read) : await read();
     if (version !== requestVersion || drag || dialog.open || (busy && !mutationMessage)) return;
 
     acceptWeek(requested, result);
-    if (refreshNotice !== undefined) status(refreshNotice);
+    if (result.refreshUnconfirmed) status('Calendar refreshed. The activity count could not be confirmed.', true);
+    else if (refreshNotice !== undefined) status(refreshNotice);
   } catch (error) {
     if (version !== requestVersion) return;
     if (!ready) {
@@ -241,7 +250,7 @@ function showWeek(day) {
 $('prev').onclick = () => showWeek(addDays(week, -7));
 $('next').onclick = () => showWeek(addDays(week, 7));
 $('now').onclick = () => showWeek(today());
-$('refresh').onclick = () => load();
+$('refresh').onclick = () => load('', true);
 
 function colorBooking(button, name) {
   const normalized = name.normalize('NFKC').trim().toUpperCase();
@@ -777,7 +786,7 @@ form.onsubmit = async event => {
   }
 };
 
-load();
+load('', performance.getEntriesByType('navigation')[0]?.type === 'reload');
 tickCurrentTime();
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {

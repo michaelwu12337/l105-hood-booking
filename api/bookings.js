@@ -13,7 +13,11 @@ const legacyKey = day => legacyPrefix + monday(day) + '.json';
 const ownerId = token => createHash('sha256').update(token).digest('hex');
 const hkWeek = (now = Date.now()) => monday(new Date(now + 8 * 3600000).toISOString().slice(0, 10));
 const activityOf = rows => rows.find(row => row.kind === activityKind);
-const bookingChangesFor = (activity, week) => ({ week, count: activity?.bookingChanges?.[week] ?? 0 });
+const bookingChangesFor = (activity, week) => ({
+  week,
+  count: activity?.bookingChanges?.[week] ?? 0,
+  refreshes: activity?.refreshes?.[week] ?? 0
+});
 
 class BookingError extends Error {
   constructor(status, message, code) {
@@ -77,7 +81,7 @@ async function readLegacySchedule() {
   return entries;
 }
 
-async function changeSchedule(change) {
+async function changeSchedule(change, counter = 'bookingChanges') {
   // Keep the booking, history event and change count in one conditional write.
   // The activity row has no booking date, so older versions can still read the array.
   const actionId = randomUUID();
@@ -108,12 +112,12 @@ async function changeSchedule(change) {
     }
     if (!update.entries) return { rows, data: update.data };
 
-    const counts = activity?.bookingChanges;
+    const counts = activity?.[counter];
     const history = activity?.history ?? [];
     const nextActivity = {
       ...activity,
       kind: activityKind,
-      bookingChanges: { ...counts, [changeWeek]: (counts?.[changeWeek] ?? 0) + 1 },
+      [counter]: { ...counts, [changeWeek]: (counts?.[changeWeek] ?? 0) + 1 },
       history: update.event ? [...history, update.event] : history,
       recentActions: [...(activity?.recentActions ?? []).slice(-63), actionId]
     };
@@ -239,11 +243,25 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
   return { entries: [...entries, entry], data: { id: entry.id }, status: 201 };
 }
 
-async function readWeek(start, owner) {
+async function readWeek(start, owner, refresh = false) {
   if (!validDay(start)) throw new BookingError(400, 'Choose a valid week.');
+  const cookie = owner ? undefined : randomBytes(32).toString('hex');
+  let refreshUnconfirmed = false;
+  if (refresh) {
+    try {
+      const { rows } = await changeSchedule(entries => ({ entries }), 'refreshes');
+      return json(weekData(rows, start, owner), 200, cookie);
+    } catch (error) {
+      console.error('Could not record timetable refresh', error.name);
+      refreshUnconfirmed = true;
+    }
+  }
   const schedule = await readBookings(schedulePath);
   const rows = schedule?.entries ?? await readLegacyWeeks(start, addDays(start, 6));
-  return json(weekData(rows, start, owner), 200, owner ? undefined : randomBytes(32).toString('hex'));
+  return json({
+    ...weekData(rows, start, owner),
+    ...(refreshUnconfirmed ? { refreshUnconfirmed } : {})
+  }, 200, cookie);
 }
 
 async function handle(request) {
@@ -265,6 +283,7 @@ async function handle(request) {
 
   // Tabs that still have the previous frontend can load the week without a write.
   if (request.method === 'POST' && body?.action === 'view-week') return readWeek(body.start, owner);
+  if (request.method === 'POST' && body?.action === 'refresh-week') return readWeek(body.start, owner, true);
 
   const result = await changeSchedule((entries, changedAt) => {
     if (request.method === 'POST' && !known) {

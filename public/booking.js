@@ -56,13 +56,12 @@ function status(message, error = false) {
   note.textContent = message;
 }
 
-async function api(method, body, start = week) {
+async function requestJson(path, method, body) {
   const options = { method, cache: 'no-store' };
   if (body) {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(body);
   }
-  const path = '/api/bookings' + (method === 'GET' ? '?start=' + encodeURIComponent(start) : '');
   const response = await fetch(path, options);
   const result = await response.json().catch(() => null);
   if (result?.clicks) showChangeCount(result.clicks);
@@ -71,14 +70,13 @@ async function api(method, body, start = week) {
       code: result?.code, schedule: result?.schedule
     });
   }
+  return result;
+}
 
+async function api(method, body, start = week) {
+  const path = '/api/bookings' + (method === 'GET' ? '?start=' + encodeURIComponent(start) : '');
+  const result = await requestJson(path, method, body);
   const isWeekRead = method === 'GET' || body?.action === 'refresh-week';
-  if (body?.action === 'calendar-subscription') {
-    if (!/^\/api\/bookings\?calendar=[a-f0-9]{64}$/.test(result?.calendarPath)) {
-      throw Error('Could not get your calendar link. Please try again.');
-    }
-    return result;
-  }
   const confirmed = isWeekRead ? Array.isArray(result?.bookings)
     : method === 'DELETE' ? result?.cancelled === true
     : method === 'PATCH' ? result?.id === body.id && (body.name === undefined || result.name === body.name)
@@ -95,36 +93,87 @@ if (subscribeButton) {
   const subscriptionStatus = $('subscription-status');
   const subscriptionOptions = $('subscription-options');
   const subscriptionUrl = $('subscription-url');
-  let subscriptionRequest;
+  const subscriptionForm = $('subscription-form');
+  const namePicker = $('subscription-name');
+  const getLink = $('get-calendar-link');
+  let version = 0;
+
+  const showSubscriptionStatus = (text, error = false) => {
+    subscriptionStatus.className = error ? 'muted error' : 'muted';
+    subscriptionStatus.textContent = text;
+  };
+  const stillOpen = current => current === version && subscriptionDialog.open;
 
   subscribeButton.onclick = async () => {
-    subscriptionStatus.className = 'muted';
-    subscriptionStatus.textContent = subscriptionOptions.hidden ? 'Getting your calendar link…' : '';
+    const current = ++version;
+    subscriptionForm.hidden = true;
+    subscriptionOptions.hidden = true;
+    showSubscriptionStatus('Loading your booking names…');
     subscriptionDialog.showModal();
     try {
-      subscriptionRequest ??= api('POST', { action: 'calendar-subscription' });
-      const { calendarPath } = await subscriptionRequest;
+      const result = await requestJson('/api/bookings?subscription=names', 'GET');
+      if (!stillOpen(current)) return;
+      if (!Array.isArray(result?.names)) throw Error('Could not load your booking names. Please try again.');
+      if (!result.names.length) {
+        showSubscriptionStatus('Make a booking in this browser to create your calendar link.');
+        return;
+      }
+      namePicker.replaceChildren(new Option('Select your name', ''), ...result.names.map(name => new Option(name, name)));
+      if (result.names.length === 1) namePicker.value = result.names[0];
+      namePicker.disabled = false;
+      getLink.disabled = !namePicker.value;
+      subscriptionForm.hidden = false;
+      showSubscriptionStatus('');
+    } catch (error) {
+      if (stillOpen(current)) showSubscriptionStatus(error.message, true);
+    }
+  };
+
+  namePicker.onchange = () => {
+    subscriptionOptions.hidden = true;
+    getLink.disabled = !namePicker.value;
+    showSubscriptionStatus('');
+  };
+
+  subscriptionForm.onsubmit = async event => {
+    event.preventDefault();
+    const current = version;
+    const name = namePicker.value;
+    if (!name || getLink.disabled) return;
+    namePicker.disabled = true;
+    getLink.disabled = true;
+    subscriptionOptions.hidden = true;
+    showSubscriptionStatus('Getting your calendar link…');
+    try {
+      const result = await requestJson('/api/bookings', 'POST', { action: 'calendar-subscription', name });
+      if (!stillOpen(current)) return;
+      const calendarPath = result?.calendarPath;
+      if (!/^\/api\/bookings\?calendar=[a-f0-9]{64}$/.test(calendarPath)) {
+        throw Error('Could not get your calendar link. Please try again.');
+      }
       const url = new URL(calendarPath, location.origin);
       subscriptionUrl.value = url.href;
       $('subscribe-apple').href = url.href.replace(/^https?:/, 'webcal:');
       subscriptionOptions.hidden = false;
-      subscriptionStatus.textContent = '';
+      showSubscriptionStatus('Your calendar link is ready.');
     } catch (error) {
-      subscriptionRequest = undefined;
-      subscriptionStatus.className = 'muted error';
-      subscriptionStatus.textContent = error.message;
+      if (stillOpen(current)) showSubscriptionStatus(error.message, true);
+    } finally {
+      if (stillOpen(current)) {
+        namePicker.disabled = false;
+        getLink.disabled = false;
+      }
     }
   };
 
   $('copy-subscription').onclick = async () => {
-    subscriptionStatus.className = 'muted';
     try {
       await navigator.clipboard.writeText(subscriptionUrl.value);
-      subscriptionStatus.textContent = 'Calendar link copied.';
+      showSubscriptionStatus('Calendar link copied.');
     } catch {
       subscriptionUrl.focus();
       subscriptionUrl.select();
-      subscriptionStatus.textContent = 'Copy the selected calendar link.';
+      showSubscriptionStatus('Copy the selected calendar link.');
     }
   };
 }

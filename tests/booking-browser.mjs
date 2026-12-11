@@ -124,8 +124,12 @@ async function openCancellation(page, booking) {
   return button(page, 'Yes, cancel booking');
 }
 
-test('personal calendar setup on desktop and mobile', async t => {
+test('choose one booking name for a personal calendar on desktop and mobile', async t => {
   const url = await fixture(t);
+  const legacyPath = 'bookings/weeks/' + nextMonday + '.json';
+  set(legacyPath, [...files.get(legacyPath).entries, {
+    id: 'same-browser', name: 'Chloe', owner: legacyOwner, day: nextMonday, start_min: 750, end_min: 810
+  }]);
   const browser = await chromium.launch();
   t.after(() => browser.close());
   for (const options of [{ viewport: { width: 1240, height: 950 } }, devices['Pixel 7']]) {
@@ -135,6 +139,13 @@ test('personal calendar setup on desktop and mobile', async t => {
     await page.goto(url + '/timetable');
     await button(page, 'Subscribe to my bookings').click();
     const setup = dialog(page, 'Subscribe to my bookings');
+    const picker = setup.getByRole('combobox', { name: 'Booking name' });
+    await picker.waitFor();
+    const getLink = setup.getByRole('button', { name: 'Get calendar link' });
+    assert.equal(await getLink.isDisabled(), true);
+    assert.deepEqual(await picker.locator('option').allTextContents(), ['Select your name', 'Chloe', 'QA']);
+    await picker.selectOption('QA');
+    await getLink.click();
     const apple = setup.getByRole('link', { name: 'Apple Calendar' });
     await apple.waitFor();
     const link = setup.getByRole('textbox', { name: 'Private calendar link' });
@@ -144,13 +155,20 @@ test('personal calendar setup on desktop and mobile', async t => {
     assert.equal(await setup.evaluate(element => element.scrollWidth <= element.clientWidth), true);
     const feed = await context.request.get(href, { headers: { cookie: '' } });
     assert.equal(feed.status(), 200);
-    assert.match(await feed.text(), /SUMMARY:L105 hood booking/);
+    const ical = await feed.text();
+    assert.match(ical, /X-WR-CALNAME:L105 Hood – QA/);
+    assert.equal(ical.match(/BEGIN:VEVENT/g)?.length, 1);
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
       async writeText(text) { window.copiedCalendarLink = text; }
     } }));
     await setup.getByRole('button', { name: 'Copy link' }).click();
     await setup.getByRole('status').filter({ hasText: 'Calendar link copied.' }).waitFor();
     assert.equal(await page.evaluate(() => window.copiedCalendarLink), href);
+    await picker.selectOption('Chloe');
+    assert.equal(await link.isVisible(), false);
+    await getLink.click();
+    await link.waitFor();
+    assert.notEqual(await link.inputValue(), href);
     await setup.getByRole('button', { name: 'Close' }).click();
     await setup.waitFor({ state: 'hidden' });
     await context.close();
@@ -253,7 +271,7 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     await owner.unroute('**/api/bookings?start=*');
     await owner.getByRole('button', { name: 'This week' }).click();
     await button(owner, 'New booking').click();
-    assert.equal(await owner.getByLabel('Booking name').inputValue(), 'Máire Test');
+    assert.equal(await owner.locator('#booking-dialog').getByLabel('Booking name').inputValue(), 'Máire Test');
     await button(owner, 'Close').click();
 
     await showNextWeek(peer, url, '/');

@@ -165,25 +165,55 @@ const minuteMs = 60000;
 
 const findSubscription = (rows, keyHash) => rows.find(row => row.kind === subscriptionKind && row.keyHash === keyHash);
 
-async function subscribe(token, owner) {
+async function subscriptionNames(owner) {
   if (!owner) throw new BookingError(401, 'Allow cookies and reload the timetable to subscribe.');
+  const schedule = await readBookings(schedulePath);
+  const entries = schedule?.entries ?? await readLegacySchedule();
+  const names = [...new Set(entries.filter(booking => ownsBooking(booking.owner, owner)).map(booking => booking.name))];
+  return json({ names: names.sort((a, b) => a.localeCompare(b)) });
+}
+
+async function subscribe(token, owner, selectedName) {
+  if (!owner) throw new BookingError(401, 'Allow cookies and reload the timetable to subscribe.');
+  if (!selectedName) throw new BookingError(400, 'Choose your booking name in the subscription dialog.');
+  const name = bookingName(selectedName);
   // The feed URL contains a separate, read-only key. The browser cookie stays in the browser.
-  const key = createHmac('sha256', Buffer.from(token, 'hex')).update('l105-calendar-subscription-v1').digest('hex');
+  const key = createHmac('sha256', Buffer.from(token, 'hex')).update('l105-calendar-subscription-v2:' + name).digest('hex');
   const keyHash = sha256(key);
   const data = { calendarPath: '/api/bookings?calendar=' + key };
   // Store the key hash with the schedule, so each automatic refresh needs just one Blob read.
   const result = await changeSchedule((entries, changedAt) => {
     if (findSubscription(entries, keyHash)) return { data };
-    if (!entries.some(booking => ownsBooking(booking.owner, owner))) {
-      throw new BookingError(409, 'Make a booking in this browser to create your calendar link.');
+    if (!entries.some(booking => ownsBooking(booking.owner, owner) && booking.name === name)) {
+      throw new BookingError(409, 'There are no bookings under this name in this browser.');
     }
-    const settings = { kind: subscriptionKind, keyHash, bookingOwner: owner, createdAt: changedAt };
+    const settings = { kind: subscriptionKind, keyHash, bookingOwner: owner, name, createdAt: changedAt };
     return { entries: [...entries, settings], data };
   }, null);
   return json(result.data, result.status);
 }
 
 const calendarTime = date => new Date(date).toISOString().replace(/[-:]|\.\d{3}/g, '');
+const calendarText = value => value.replace(/[\\,;]/g, '\\$&');
+
+function foldCalendarLine(line) {
+  if (Buffer.byteLength(line) <= 75) return line;
+  const chunks = [];
+  let part = '';
+  let bytes = 0;
+  for (const char of line) {
+    const size = Buffer.byteLength(char);
+    if (bytes + size > 75) {
+      chunks.push(part);
+      part = ' ';
+      bytes = 1;
+    }
+    part += char;
+    bytes += size;
+  }
+  return [...chunks, part].join('\r\n');
+}
+
 const calendarRevision = (booking, updatedAt) => ({
   calendarUpdatedAt: updatedAt,
   calendarSequence: (booking.calendarSequence ?? 0) + 1
@@ -193,12 +223,13 @@ async function calendarFeed(request, key) {
   const schedule = validToken(key) ? await readBookings(schedulePath) : null;
   const settings = schedule && findSubscription(schedule.entries, sha256(key));
   if (!settings) throw new BookingError(404, 'Calendar subscription link not found.');
+  if (!settings.name) throw new BookingError(410, 'Choose your booking name on the timetable to get a new calendar link.');
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//L105//Hood Booking//EN',
-    'X-WR-CALNAME:L105 Hood Bookings', 'X-WR-TIMEZONE:Asia/Hong_Kong',
+    foldCalendarLine('X-WR-CALNAME:L105 Hood – ' + calendarText(settings.name)), 'X-WR-TIMEZONE:Asia/Hong_Kong',
     'BEGIN:VTIMEZONE', 'TZID:Asia/Hong_Kong', 'BEGIN:STANDARD', 'DTSTART:19800101T000000',
     'TZOFFSETFROM:+0800', 'TZOFFSETTO:+0800', 'END:STANDARD', 'END:VTIMEZONE'];
   for (const booking of schedule.entries) {
-    if (!ownsBooking(booking.owner, settings.bookingOwner)) continue;
+    if (!ownsBooking(booking.owner, settings.bookingOwner) || booking.name !== settings.name) continue;
     const midnight = startOfDay(booking.day);
     const stamp = calendarTime(booking.calendarUpdatedAt ?? settings.createdAt);
     lines.push('BEGIN:VEVENT', 'UID:' + sha256(booking.id).slice(0, 40) + '@l105-hood-booking.vercel.app',
@@ -356,6 +387,7 @@ async function handle(request) {
     if (request.method !== 'GET' && request.method !== 'HEAD') throw new BookingError(405, 'Method not allowed.');
     return calendarFeed(request, url.searchParams.get('calendar'));
   }
+  if (request.method === 'GET' && url.searchParams.get('subscription') === 'names') return subscriptionNames(owner);
   if (request.method === 'GET') return readWeek(url.searchParams.get('start'), owner);
 
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
@@ -369,7 +401,7 @@ async function handle(request) {
   // Tabs that still have the previous frontend can load the week without a write.
   if (request.method === 'POST' && body?.action === 'view-week') return readWeek(body.start, owner);
   if (request.method === 'POST' && body?.action === 'refresh-week') return readWeek(body.start, owner, true);
-  if (request.method === 'POST' && body?.action === subscriptionKind) return subscribe(token, owner);
+  if (request.method === 'POST' && body?.action === subscriptionKind) return subscribe(token, owner, body.name);
 
   const result = await changeSchedule((entries, changedAt) => {
     if (request.method === 'POST' && !known) {

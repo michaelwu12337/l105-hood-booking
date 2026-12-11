@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const dialog = $('booking-dialog');
 const form = $('booking-form');
 const days = $('days');
+const subscribeButton = $('subscribe');
 const timelineView = document.body.dataset.view === 'timetable';
 const dayMs = 86400000;
 const dayMinutes = 1440;
@@ -72,6 +73,12 @@ async function api(method, body, start = week) {
   }
 
   const isWeekRead = method === 'GET' || body?.action === 'refresh-week';
+  if (body?.action === 'calendar-subscription') {
+    if (!/^\/api\/bookings\?calendar=[a-f0-9]{64}$/.test(result?.calendarPath)) {
+      throw Error('Could not get your calendar link. Please try again.');
+    }
+    return result;
+  }
   const confirmed = isWeekRead ? Array.isArray(result?.bookings)
     : method === 'DELETE' ? result?.cancelled === true
     : method === 'PATCH' ? result?.id === body.id && (body.name === undefined || result.name === body.name)
@@ -81,6 +88,45 @@ async function api(method, body, start = week) {
       : 'Could not confirm the change. Refresh the calendar before trying again.');
   }
   return result;
+}
+
+if (subscribeButton) {
+  const subscriptionDialog = $('subscription-dialog');
+  const subscriptionStatus = $('subscription-status');
+  const subscriptionOptions = $('subscription-options');
+  const subscriptionUrl = $('subscription-url');
+  let subscriptionRequest;
+
+  subscribeButton.onclick = async () => {
+    subscriptionStatus.className = 'muted';
+    subscriptionStatus.textContent = subscriptionOptions.hidden ? 'Getting your calendar link…' : '';
+    subscriptionDialog.showModal();
+    try {
+      subscriptionRequest ??= api('POST', { action: 'calendar-subscription' });
+      const { calendarPath } = await subscriptionRequest;
+      const url = new URL(calendarPath, location.origin);
+      subscriptionUrl.value = url.href;
+      $('subscribe-apple').href = url.href.replace(/^https?:/, 'webcal:');
+      subscriptionOptions.hidden = false;
+      subscriptionStatus.textContent = '';
+    } catch (error) {
+      subscriptionRequest = undefined;
+      subscriptionStatus.className = 'muted error';
+      subscriptionStatus.textContent = error.message;
+    }
+  };
+
+  $('copy-subscription').onclick = async () => {
+    subscriptionStatus.className = 'muted';
+    try {
+      await navigator.clipboard.writeText(subscriptionUrl.value);
+      subscriptionStatus.textContent = 'Calendar link copied.';
+    } catch {
+      subscriptionUrl.focus();
+      subscriptionUrl.select();
+      subscriptionStatus.textContent = 'Copy the selected calendar link.';
+    }
+  };
 }
 
 const activityTotal = activity => activity.count + (activity.refreshes ?? 0);
@@ -168,6 +214,7 @@ function acceptWeek(requested, result) {
   displayWeek(requested, result.bookings);
   renderHistory(result.history ?? []);
   ready = true;
+  if (subscribeButton) subscribeButton.disabled = false;
 }
 
 function displayWeek(requested, bookings) {

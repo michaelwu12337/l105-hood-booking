@@ -37,12 +37,12 @@ h2 { font-size: 1.22rem; line-height: 1.25; }
 .calendar-note { padding: 10px 2px 0; }
 .loading { padding: 16px 8px; color: var(--dim); }
 
-button, input, select {
+button, input, select, .calendar-provider {
   font: inherit; min-height: 42px; border: 1px solid var(--line); border-radius: 8px;
   background: white; color: var(--ink); padding: 7px 11px; min-width: 0;
 }
-button { cursor: pointer; font-size: .9rem; font-weight: 650; }
-button:hover { background: #eaf0ff; }
+button, .calendar-provider { cursor: pointer; font-size: .9rem; font-weight: 650; }
+button:hover, .calendar-provider:hover { background: #eaf0ff; }
 button:disabled { cursor: default; opacity: .55; }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, [tabindex]:focus-visible {
   outline: 3px solid #4663ba; outline-offset: 2px;
@@ -144,6 +144,12 @@ label input, label select { width: 100%; font-weight: 500; }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 #dialog-error { font-size: .875rem; }
 #dialog-error:empty { display: none; }
+#subscription-dialog > *, #subscription-options > * { margin-top: 10px; }
+#subscription-dialog > h2 { margin-top: 0; }
+#subscription-status:empty { display: none; }
+.calendar-providers, .subscription-link { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.calendar-provider { display: inline-flex; align-items: center; text-decoration: none; }
+.subscription-link label { flex: 1 1 180px; min-width: 0; }
 .danger-outline { color: var(--danger); border-color: #dfb4af; }
 .danger-outline:hover { background: #fbeae7; }
 .danger { background: var(--danger); border-color: var(--danger); color: white; }

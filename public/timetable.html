@@ -29,6 +29,7 @@
           <button id="next" type="button" aria-label="Next week">›</button>
           <button id="refresh" type="button">Refresh</button>
         </div>
+        <button id="subscribe" type="button" aria-haspopup="dialog" disabled>Subscribe to my bookings</button>
         <button id="new" type="button" class="primary" disabled>New booking</button>
       </div>
       <div class="timeline-tools">
@@ -54,6 +55,24 @@
     </section>
     <p class="calendar-note muted">Anyone with the timetable link can change upcoming bookings or check out a booking in progress.</p>
   </main>
+  <dialog id="subscription-dialog" aria-labelledby="subscription-title" aria-describedby="subscription-description">
+    <h2 id="subscription-title">Subscribe to my bookings</h2>
+    <p id="subscription-description" class="muted">Sync bookings marked “Your booking” in this browser. Changes appear when your calendar refreshes.</p>
+    <div id="subscription-options" hidden>
+      <div class="calendar-providers">
+        <a id="subscribe-apple" class="calendar-provider">Apple Calendar</a>
+        <a class="calendar-provider" href="https://calendar.google.com/calendar/u/0/r/settings/addbyurl" target="_blank" rel="noopener noreferrer">Google Calendar</a>
+      </div>
+      <p class="muted">For Google Calendar, copy the link below, open Google Calendar on a computer, then paste it into <strong>From URL</strong>.</p>
+      <div class="subscription-link">
+        <label>Private calendar link<input id="subscription-url" type="url" readonly spellcheck="false"></label>
+        <button id="copy-subscription" type="button">Copy link</button>
+      </div>
+      <p class="muted">Keep this link private. Anyone with it can view the calendar.</p>
+    </div>
+    <p id="subscription-status" class="muted" role="status"></p>
+    <form method="dialog" class="dialog-actions"><button type="submit" autofocus>Close</button></form>
+  </dialog>
   <dialog id="booking-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-summary">
     <h2 id="dialog-title"></h2>
     <p id="dialog-summary"></p>

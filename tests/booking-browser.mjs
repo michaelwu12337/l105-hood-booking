@@ -124,6 +124,39 @@ async function openCancellation(page, booking) {
   return button(page, 'Yes, cancel booking');
 }
 
+test('personal calendar setup on desktop and mobile', async t => {
+  const url = await fixture(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  for (const options of [{ viewport: { width: 1240, height: 950 } }, devices['Pixel 7']]) {
+    const context = await browser.newContext({ ...options, ignoreHTTPSErrors: true });
+    await context.addCookies([{ name: '__Host-l105', value: ownerToken, url, secure: true, httpOnly: true, sameSite: 'Lax' }]);
+    const page = await context.newPage();
+    await page.goto(url + '/timetable');
+    await button(page, 'Subscribe to my bookings').click();
+    const setup = dialog(page, 'Subscribe to my bookings');
+    const apple = setup.getByRole('link', { name: 'Apple Calendar' });
+    await apple.waitFor();
+    const link = setup.getByRole('textbox', { name: 'Private calendar link' });
+    const href = await link.inputValue();
+    assert.equal(await apple.getAttribute('href'), href.replace('https:', 'webcal:'));
+    assert.match(await setup.getByRole('link', { name: 'Google Calendar' }).getAttribute('href'), /settings\/addbyurl$/);
+    assert.equal(await setup.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+    const feed = await context.request.get(href, { headers: { cookie: '' } });
+    assert.equal(feed.status(), 200);
+    assert.match(await feed.text(), /SUMMARY:L105 hood booking/);
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText(text) { window.copiedCalendarLink = text; }
+    } }));
+    await setup.getByRole('button', { name: 'Copy link' }).click();
+    await setup.getByRole('status').filter({ hasText: 'Calendar link copied.' }).waitFor();
+    assert.equal(await page.evaluate(() => window.copiedCalendarLink), href);
+    await setup.getByRole('button', { name: 'Close' }).click();
+    await setup.waitFor({ state: 'hidden' });
+    await context.close();
+  }
+});
+
 for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
   test(engine.name() + ' desktop and narrow touchscreen booking checklist', { timeout: 45000 }, async t => {
     const url = await fixture(t);
@@ -142,7 +175,7 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     });
     await dragTime(owner, nextMonday, 543, 602);
     await notice(owner, 'overlaps');
-    assert.equal(await owner.locator('dialog').isVisible(), false);
+    assert.equal(await owner.locator('#booking-dialog').isVisible(), false);
 
     await dragTime(owner, nextTuesday, 603, 543);
     await dialog(owner, 'Confirm booking').waitFor();
@@ -150,7 +183,7 @@ for (const [engine, device] of [[chromium, 'Pixel 7'], [webkit, 'iPhone 15']]) {
     assert.equal(await owner.getByLabel('Start (HKT)').inputValue(), '540');
     assert.equal(await owner.getByLabel('End (HKT)').inputValue(), '600');
     await owner.keyboard.press('Escape');
-    await owner.locator('dialog').waitFor({ state: 'hidden' });
+    await owner.locator('#booking-dialog').waitFor({ state: 'hidden' });
     assert.equal(await track(owner, nextTuesday).locator('.booking').count(), 0);
 
     await dragTime(owner, nextTuesday, 543, 603);

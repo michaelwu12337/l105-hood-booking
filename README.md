@@ -2,6 +2,8 @@
 
 Lab members use the [weekly timetable](https://l105-hood-booking.vercel.app/timetable) to reserve the L105 tissue-culture hood. The calendar uses Hong Kong time. Select a free time or drag vertically to open the booking form. On a touchscreen, use **Drag to select** to select a longer range. Enter a booking name once to reuse it in that browser. Select **Now** to jump to the current Hong Kong time. Anyone with the timetable link can rename, reschedule or cancel an upcoming booking. Bookings lock at their Hong Kong start time. Use **Check out early** on an in-progress booking to record an early finish and release the remaining time. The finish is rounded up to the next minute, and new bookings can begin at the next available 15-minute boundary. Completed bookings appear in gray and remain available to view.
 
+Choose **Subscribe to my bookings** in the timetable from a browser you have booked with. **Apple Calendar** opens the subscription in Calendar. For **Google Calendar**, copy the private link and add it under **From URL** in Google Calendar on a computer. Keep the link private. Apps refresh the calendar on their own schedule. Bookings from another browser profile have a separate link.
+
 The timetable loads when opened, when you select a different week, or when you choose **Refresh**. Saving a change updates the timetable immediately. If two people try to book the same time, the first successful save reserves it. The other person sees a message and the updated timetable while their booking form stays open.
 
 Below the timetable, **Weekly change history** shows cancellations, reschedules and early checkouts for the displayed week. A move between weeks appears in both weeks. History begins when this feature is deployed. **Scheduled hood time** totals active reservations by booking name for the same week.
@@ -17,7 +19,7 @@ The shared **booking actions this week** counter shows saved creations, reschedu
 
 To publish an update, merge your change into `main`. Vercel builds that branch and updates the [official lab calendar](https://l105-hood-booking.vercel.app/timetable) when the production deployment succeeds. You can follow the Vercel status on the GitHub commit. Alex can submit a pull request for automatic approval and merging. Keep preview booking writes in an isolated Blob store.
 
-The first saved booking change imports the legacy weekly files into one private schedule blob. This lets the API move a booking across weeks in one conditional write. Booking IDs and owner cookies continue to work. The weekly files remain as pre-upgrade snapshots. Direct production writes to one version of the API during the cutover. After cutover, rolling back to the old API would hide newer changes unless the current schedule is exported back to weekly files first.
+The first write to the shared schedule imports the legacy weekly files into one private schedule blob. This lets the API move a booking across weeks in one conditional write. Booking IDs and owner cookies continue to work. The weekly files remain as pre-upgrade snapshots. Direct production writes to one version of the API during the cutover. After cutover, rolling back to the old API would hide newer changes unless the current schedule is exported back to weekly files first.
 
 ## Release checklist
 

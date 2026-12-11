@@ -1,16 +1,19 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { BlobNotFoundError, BlobPreconditionFailedError, get, head, list, put } from '@vercel/blob';
 
 const cookieName = '__Host-l105';
 const legacyPrefix = 'bookings/weeks/';
 const schedulePath = 'bookings/schedule.json';
 const activityKind = 'weekly-activity';
+const subscriptionKind = 'calendar-subscription';
 const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
   Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
 const addDays = (day, count) => new Date(Date.parse(day) + count * 86400000).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day).getUTCDay() + 6) % 7));
 const legacyKey = day => legacyPrefix + monday(day) + '.json';
-const ownerId = token => createHash('sha256').update(token).digest('hex');
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const validToken = token => typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
+const ownsBooking = (creator, owner) => !!owner && owner === creator;
 const hkWeek = (now = Date.now()) => monday(new Date(now + 8 * 3600000).toISOString().slice(0, 10));
 const activityOf = rows => rows.find(row => row.kind === activityKind);
 const bookingChangesFor = (activity, week) => ({
@@ -112,12 +115,12 @@ async function changeSchedule(change, counter = 'bookingChanges') {
     }
     if (!update.entries) return { rows, data: update.data };
 
-    const counts = activity?.[counter];
+    const counts = counter ? activity?.[counter] : undefined;
     const history = activity?.history ?? [];
     const nextActivity = {
       ...activity,
       kind: activityKind,
-      [counter]: { ...counts, [changeWeek]: (counts?.[changeWeek] ?? 0) + 1 },
+      ...(counter ? { [counter]: { ...counts, [changeWeek]: (counts?.[changeWeek] ?? 0) + 1 } } : {}),
       history: update.event ? [...history, update.event] : history,
       recentActions: [...(activity?.recentActions ?? []).slice(-63), actionId]
     };
@@ -148,7 +151,8 @@ function weekData(rows, start, owner) {
   return {
     bookings: rows.filter(b => inWeek(b.day))
       .sort((a,b) => a.day.localeCompare(b.day) || a.start_min - b.start_min)
-      .map(({ owner: creator, ...booking }) => ({ ...booking, mine: !!owner && owner === creator })),
+      .map(({ owner: creator, calendarUpdatedAt, calendarSequence, ...booking }) =>
+        ({ ...booking, mine: ownsBooking(creator, owner) })),
     history: (activity?.history ?? [])
       .filter(event => inWeek(event.before.day) || inWeek(event.after?.day))
       .toReversed(),
@@ -158,6 +162,59 @@ function weekData(rows, start, owner) {
 
 const startOfDay = day => Date.parse(day + 'T00:00:00+08:00');
 const minuteMs = 60000;
+
+const findSubscription = (rows, keyHash) => rows.find(row => row.kind === subscriptionKind && row.keyHash === keyHash);
+
+async function subscribe(token, owner) {
+  if (!owner) throw new BookingError(401, 'Allow cookies and reload the timetable to subscribe.');
+  // The feed URL contains a separate, read-only key. The browser cookie stays in the browser.
+  const key = createHmac('sha256', Buffer.from(token, 'hex')).update('l105-calendar-subscription-v1').digest('hex');
+  const keyHash = sha256(key);
+  const data = { calendarPath: '/api/bookings?calendar=' + key };
+  // Store the key hash with the schedule, so each automatic refresh needs just one Blob read.
+  const result = await changeSchedule((entries, changedAt) => {
+    if (findSubscription(entries, keyHash)) return { data };
+    if (!entries.some(booking => ownsBooking(booking.owner, owner))) {
+      throw new BookingError(409, 'Make a booking in this browser to create your calendar link.');
+    }
+    const settings = { kind: subscriptionKind, keyHash, bookingOwner: owner, createdAt: changedAt };
+    return { entries: [...entries, settings], data };
+  }, null);
+  return json(result.data, result.status);
+}
+
+const calendarTime = date => new Date(date).toISOString().replace(/[-:]|\.\d{3}/g, '');
+const calendarRevision = (booking, updatedAt) => ({
+  calendarUpdatedAt: updatedAt,
+  calendarSequence: (booking.calendarSequence ?? 0) + 1
+});
+
+async function calendarFeed(request, key) {
+  const schedule = validToken(key) ? await readBookings(schedulePath) : null;
+  const settings = schedule && findSubscription(schedule.entries, sha256(key));
+  if (!settings) throw new BookingError(404, 'Calendar subscription link not found.');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//L105//Hood Booking//EN',
+    'X-WR-CALNAME:L105 Hood Bookings', 'X-WR-TIMEZONE:Asia/Hong_Kong',
+    'BEGIN:VTIMEZONE', 'TZID:Asia/Hong_Kong', 'BEGIN:STANDARD', 'DTSTART:19800101T000000',
+    'TZOFFSETFROM:+0800', 'TZOFFSETTO:+0800', 'END:STANDARD', 'END:VTIMEZONE'];
+  for (const booking of schedule.entries) {
+    if (!ownsBooking(booking.owner, settings.bookingOwner)) continue;
+    const midnight = startOfDay(booking.day);
+    const stamp = calendarTime(booking.calendarUpdatedAt ?? settings.createdAt);
+    lines.push('BEGIN:VEVENT', 'UID:' + sha256(booking.id).slice(0, 40) + '@l105-hood-booking.vercel.app',
+      'DTSTAMP:' + stamp, 'SEQUENCE:' + (booking.calendarSequence ?? 0),
+      'DTSTART:' + calendarTime(midnight + booking.start_min * minuteMs),
+      'DTEND:' + calendarTime(midnight + booking.end_min * minuteMs),
+      'SUMMARY:L105 hood booking', 'END:VEVENT');
+  }
+  const body = [...lines, 'END:VCALENDAR', ''].join('\r\n');
+  const etag = '"' + sha256(body) + '"';
+  const headers = { 'Content-Type': 'text/calendar; charset=utf-8',
+    'Content-Disposition': 'inline; filename="l105-bookings.ics"', 'Cache-Control': 'private, no-cache', ETag: etag };
+  const unchanged = request.headers.get('if-none-match')?.split(',')
+    .some(tag => ['*', etag].includes(tag.trim().replace(/^W\//, '')));
+  return new Response(unchanged || request.method === 'HEAD' ? null : body, { headers, status: unchanged ? 304 : 200 });
+}
 
 function validateTime(day, start, end, changedAt) {
   if (!Number.isInteger(start) || !Number.isInteger(end) ||
@@ -231,7 +288,8 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
       if (booking.checkedOutAt || minute < booking.start_min || minute >= booking.end_min) {
         throw new BookingError(409, 'Only a booking in progress can be checked out.', 'checkout-unavailable');
       }
-      const updated = { ...booking, end_min: Math.max(booking.start_min + 1, Math.ceil(minute)), checkedOutAt: changedAt };
+      const updated = { ...booking, end_min: Math.max(booking.start_min + 1, Math.ceil(minute)), checkedOutAt: changedAt,
+        ...calendarRevision(booking, changedAt) };
       return {
         entries: entries.map(b => b === booking ? updated : b),
         event: { type: 'checked-out', changedAt, before: bookingSnapshot(booking), after: bookingSnapshot(updated) },
@@ -248,7 +306,8 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
     const data = name === undefined ? { id } : { id, name };
     if (!moved && (name === undefined || name === booking.name)) return { data: { ...data, unchanged: true } };
     if (!renameOnly) checkAvailability(entries, day, start, end, id);
-    const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }) };
+    const updated = { ...booking, day, start_min: start, end_min: end, ...(name === undefined ? {} : { name }),
+      ...(moved ? calendarRevision(booking, changedAt) : {}) };
     return {
       entries: entries.map(b => b === booking ? updated : b),
       event: moved ? {
@@ -261,7 +320,7 @@ function applyBookingAction(method, body, entries, owner, changedAt) {
   validateTime(day, start, end, changedAt);
   const name = bookingName(body.name);
   checkAvailability(entries, day, start, end);
-  const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end };
+  const entry = { id: randomUUID(), owner, name, day, start_min: start, end_min: end, calendarUpdatedAt: changedAt };
   return { entries: [...entries, entry], data: { id: entry.id }, status: 201 };
 }
 
@@ -290,9 +349,13 @@ async function handle(request) {
   const url = new URL(request.url);
   const token = (request.headers.get('cookie') || '').split(';').map(v=>v.trim())
     .find(v=>v.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
-  const known = typeof token === 'string' && /^[a-f0-9]{64}$/.test(token);
-  const owner = known ? ownerId(token) : null;
+  const known = validToken(token);
+  const owner = known ? sha256(token) : null;
 
+  if (url.searchParams.has('calendar')) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') throw new BookingError(405, 'Method not allowed.');
+    return calendarFeed(request, url.searchParams.get('calendar'));
+  }
   if (request.method === 'GET') return readWeek(url.searchParams.get('start'), owner);
 
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) throw new BookingError(405, 'Method not allowed.');
@@ -306,6 +369,7 @@ async function handle(request) {
   // Tabs that still have the previous frontend can load the week without a write.
   if (request.method === 'POST' && body?.action === 'view-week') return readWeek(body.start, owner);
   if (request.method === 'POST' && body?.action === 'refresh-week') return readWeek(body.start, owner, true);
+  if (request.method === 'POST' && body?.action === subscriptionKind) return subscribe(token, owner);
 
   const result = await changeSchedule((entries, changedAt) => {
     if (request.method === 'POST' && !known) {

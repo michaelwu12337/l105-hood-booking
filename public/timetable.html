@@ -57,7 +57,11 @@
   </main>
   <dialog id="subscription-dialog" aria-labelledby="subscription-title" aria-describedby="subscription-description">
     <h2 id="subscription-title">Subscribe to my bookings</h2>
-    <p id="subscription-description" class="muted">Sync bookings marked “Your booking” in this browser. Changes appear when your calendar refreshes.</p>
+    <p id="subscription-description" class="muted">Choose the name you book under. Your calendar shows bookings under that name made in this browser.</p>
+    <form id="subscription-form" class="subscription-link" hidden>
+      <label>Booking name<select id="subscription-name" required></select></label>
+      <button id="get-calendar-link" type="submit" disabled>Get calendar link</button>
+    </form>
     <div id="subscription-options" hidden>
       <div class="calendar-providers">
         <a id="subscribe-apple" class="calendar-provider">Apple Calendar</a>

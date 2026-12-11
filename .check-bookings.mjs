@@ -300,24 +300,43 @@ files.delete(schedulePath);
 const overnight = { ...legacy, start_min: 1380, end_min: 1440 };
 const otherBooking = { ...legacy, id: randomUUID(), start_min: 1320, end_min: 1380,
   owner: createHash('sha256').update(b.split('=')[1]).digest('hex') };
-seed(legacyPath(day), [overnight, otherBooking]);
-const subscribe = (cookie, requestOrigin = origin) =>
-  send('POST', cookie, { action: 'calendar-subscription' }, day, requestOrigin);
+const secondName = 'Chloe, ' + '陳'.repeat(30);
+const sameBrowser = { ...legacy, id: randomUUID(), name: secondName, start_min: 1260, end_min: 1320 };
+seed(legacyPath(day), [overnight, otherBooking, sameBrowser]);
+const subscribe = (cookie, name = legacy.name, requestOrigin = origin) =>
+  send('POST', cookie, { action: 'calendar-subscription', name }, day, requestOrigin);
+const getNames = cookie => api.fetch(new Request(origin + '/api/bookings?subscription=names', {
+  headers: cookie ? { cookie } : {}
+}));
+assert.equal((await getNames(null)).status, 401);
+assert.deepEqual((await (await getNames(a)).json()).names, [secondName, legacy.name, unrelated.name]);
+assert.deepEqual((await (await getNames(b)).json()).names, [legacy.name]);
 assert.equal((await subscribe(null)).status, 401);
 assert.equal((await subscribe(await session())).status, 409);
-assert.equal((await subscribe(a, 'https://example.com')).status, 403);
+assert.equal((await subscribe(b, secondName)).status, 409);
+assert.equal((await subscribe(a, legacy.name, 'https://example.com')).status, 403);
+assert.equal((await send('POST', a, { action: 'calendar-subscription' })).status, 400);
 assert.equal(files.has(schedulePath), false);
-const [firstLink, secondLink, otherLink] = await Promise.all([subscribe(a), subscribe(a), subscribe(b)]);
-assert.deepEqual([firstLink.status, secondLink.status, otherLink.status], [200, 200, 200]);
+const [firstLink, secondLink, otherLink, sameBrowserLink] = await Promise.all([
+  subscribe(a), subscribe(a), subscribe(b), subscribe(a, secondName)
+]);
+assert.deepEqual([firstLink.status, secondLink.status, otherLink.status, sameBrowserLink.status], [200, 200, 200, 200]);
 const { calendarPath } = await firstLink.json();
+const otherPath = (await otherLink.json()).calendarPath;
+const sameBrowserPath = (await sameBrowserLink.json()).calendarPath;
 assert.equal((await secondLink.json()).calendarPath, calendarPath);
-assert.notEqual((await otherLink.json()).calendarPath, calendarPath);
+assert.equal(new Set([calendarPath, otherPath, sameBrowserPath]).size, 3);
 assert.equal(calendarPath.includes(a.split('=')[1]), false);
 assert.equal((await readWeek(a)).clicks.count, 0);
-assert.equal(JSON.parse(files.get(schedulePath).data).filter(row => row.kind === 'calendar-subscription').length, 2);
+const currentRows = JSON.parse(files.get(schedulePath).data);
+assert.equal(currentRows.filter(row => row.kind === 'calendar-subscription').length, 3);
+const oldKey = randomUUID().replaceAll('-', '').repeat(2);
+const oldKeyHash = createHash('sha256').update(oldKey).digest('hex');
+seed(schedulePath, [...currentRows, { kind: 'calendar-subscription', keyHash: oldKeyHash, bookingOwner: owner }]);
 const feed = (path = calendarPath, options) => api.fetch(new Request(origin + path, options));
 assert.equal((await feed('/api/bookings?calendar=' + a.split('=')[1])).status, 404);
 assert.equal((await feed('/api/bookings?calendar=invalid')).status, 404);
+assert.equal((await feed('/api/bookings?calendar=' + oldKey)).status, 410);
 assert.equal((await feed(calendarPath, { method: 'DELETE' })).status, 405);
 const feedResponse = await feed();
 const originalEtag = feedResponse.headers.get('etag');
@@ -329,7 +348,16 @@ const event = originalFeed.match(/BEGIN:VEVENT\r\nUID:([^\r]+)\r\n[\s\S]*?END:VE
 const eventId = event.match(/UID:([^\r]+)/)[1];
 const date = value => value.replaceAll('-', '');
 assert.ok(event.includes('DTSTART:' + date(day) + 'T150000Z\r\nDTEND:' + date(day) + 'T160000Z'));
+assert.doesNotMatch(originalFeed, /T130000Z/);
 assert.ok(!originalFeed.includes('T140000Z'));
+const sameBrowserFeed = await (await feed(sameBrowserPath)).text();
+assert.match(sameBrowserFeed, /T130000Z/);
+assert.doesNotMatch(sameBrowserFeed, /T150000Z/);
+assert.ok(sameBrowserFeed.split('\r\n').every(line => Buffer.byteLength(line) <= 75));
+assert.ok(sameBrowserFeed.replace(/\r\n /g, '').includes('X-WR-CALNAME:L105 Hood – ' + secondName.replace(',', '\\,')));
+const otherFeed = await (await feed(otherPath)).text();
+assert.match(otherFeed, /T140000Z/);
+assert.doesNotMatch(otherFeed, /T130000Z|DTSTART:.*T150000Z/);
 assert.equal((await feed(calendarPath, { headers: { 'If-None-Match': originalEtag } })).status, 304);
 assert.equal((await send('PATCH', b, { ...changeDetails(overnight), day: nextWeek })).status, 200);
 const movedResponse = await feed(calendarPath, { headers: { 'If-None-Match': originalEtag } });
@@ -340,5 +368,7 @@ assert.ok(movedFeed.includes('SEQUENCE:1\r\nDTSTART:' + date(nextWeek) + 'T15000
 assert.ok(!movedFeed.includes('DTSTART:' + date(day) + 'T150000Z'));
 assert.equal((await send('DELETE', b, { id: overnight.id, day: nextWeek })).status, 200);
 assert.ok(!(await (await feed()).text()).includes('UID:' + eventId));
+assert.equal(await (await feed(sameBrowserPath)).text(), sameBrowserFeed);
+assert.equal(await (await feed(otherPath)).text(), otherFeed);
 assert.equal((await readWeek(a)).clicks.count, 2);
-console.log('Passed calendar subscriptions, owner isolation, Hong Kong times, concurrent setup, and reschedule/cancel checks.');
+console.log('Passed calendar subscriptions by name and browser, legacy link retirement, Hong Kong times, and reschedule/cancel checks.');

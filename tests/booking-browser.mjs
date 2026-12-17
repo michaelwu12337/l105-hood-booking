@@ -37,9 +37,8 @@ const nextTuesday = new Date(+local + 86400000).toISOString().slice(0, 10);
 const followingMonday = new Date(+local + 7 * 86400000).toISOString().slice(0, 10);
 const ownerToken = randomBytes(32).toString('hex');
 const legacyOwner = createHash('sha256').update(ownerToken).digest('hex');
-const { redirects } = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url)));
+const { redirects, rewrites } = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url)));
 const routes = {
-  '/': ['index.html', 'text/html'],
   '/timetable': ['timetable.html', 'text/html'],
   '/booking.css': ['booking.css', 'text/css'],
   '/booking.js': ['booking.js', 'text/javascript']
@@ -76,7 +75,7 @@ async function fixture(t) {
       }
       const redirect = redirects.find(rule => rule.source === url.pathname);
       if (redirect) return res.writeHead(redirect.permanent ? 308 : 307, { Location: redirect.destination }).end();
-      const route = routes[url.pathname];
+      const route = routes[rewrites.find(rule => rule.source === url.pathname)?.destination ?? url.pathname];
       if (!route) return res.writeHead(404).end();
       const [file, type] = route;
       res.setHeader('Content-Type', type + '; charset=utf-8');
@@ -136,7 +135,7 @@ test('choose one booking name for a personal calendar on desktop and mobile', as
     const context = await browser.newContext({ ...options, ignoreHTTPSErrors: true });
     await context.addCookies([{ name: '__Host-l105', value: ownerToken, url, secure: true, httpOnly: true, sameSite: 'Lax' }]);
     const page = await context.newPage();
-    await page.goto(url + '/timetable');
+    await page.goto(url + (options.hasTouch ? '/' : '/timetable'));
     await button(page, 'Subscribe to my bookings').click();
     const setup = dialog(page, 'Subscribe to my bookings');
     const picker = setup.getByRole('combobox', { name: 'Booking name' });
@@ -391,7 +390,7 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
   await page.clock.pauseAt(new Date('2026-12-04T03:37:50Z'));
   await page.goto(url + '/timeline');
   assert.equal(page.url(), url + '/timetable');
-  await page.getByRole('heading', { name: 'Weekly timetable' }).waitFor();
+  await page.locator('h2#week').waitFor();
   await page.locator('.timeline-grid').waitFor();
   assert.deepEqual(await page.locator('.jumps button').allTextContents(), ['09:00', 'Now']);
   await button(page, '09:00').click();
@@ -424,8 +423,11 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
   await label.waitFor();
   assert.equal(await page.locator('#day-picker button[aria-pressed="true"]').getAttribute('data-day'), '2026-12-04');
 
-  await page.getByRole('link', { name: 'List view' }).click();
-  await page.getByRole('link', { name: 'Timetable view' }).click();
+  await button(page, 'Horizontal').click();
+  assert.equal(page.url(), url + '/');
+  assert.equal(await page.locator('.timeline-head .day:visible').count(), 7);
+  assert.ok(Math.abs(await line.evaluate(element => parseFloat(element.style.left)) - 698 / 1440 * 100) < 0.001);
+  await button(page, 'Vertical').click();
   assert.equal(page.url(), url + '/timetable');
 });
 
@@ -526,7 +528,7 @@ test('bookings turn read-only on the Hong Kong clock and can be checked out whil
   });
   await page.goto(url + '/timetable');
   const past = button(page, /Sample member.*Past booking/);
-  assert.equal(await past.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(231, 233, 237)');
+  assert.equal(await past.evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(241, 244, 249)');
   await past.click();
   for (const action of ['Reschedule', 'Cancel booking', 'Change name', 'Check out early']) {
     assert.equal(await button(page, action).isVisible(), false);
@@ -546,4 +548,36 @@ test('bookings turn read-only on the Hong Kong clock and can be checked out whil
   await page.getByText('Checked out early · QA', { exact: true }).waitFor();
   assert.equal(await button(page, /QA.*11:15–11:35.*Past booking/).isVisible(), true);
   assert.deepEqual(requests, ['GET', 'PATCH']);
+});
+
+test('horizontal drag and layout switching preserve the week and bookings', async t => {
+  const url = await fixture(t);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ ignoreHTTPSErrors: true });
+  page.setDefaultTimeout(5000);
+  await showNextWeek(page, url, '/');
+  const lane = track(page, nextTuesday);
+  await lane.waitFor();
+  assert.equal(await button(page, 'Horizontal').getAttribute('aria-pressed'), 'true');
+  const week = await page.locator('#week').textContent();
+  const { x, y, width, height } = await lane.boundingBox();
+  const move = minute => page.mouse.move(x + width * minute / 1440, y + height / 2);
+  await move(663);
+  await page.mouse.down();
+  await move(723);
+  await page.mouse.up();
+  await dialog(page, 'Confirm booking').waitFor();
+  assert.equal(await page.locator('#start').inputValue(), '660');
+  assert.equal(await page.locator('#end').inputValue(), '720');
+  await page.getByLabel('Name on the calendar').fill('Layout test');
+  await button(page, 'Book hood').click();
+  const owned = button(page, /Layout test.*Your booking/);
+  await owned.waitFor();
+  const id = await owned.getAttribute('data-booking-id');
+  for (const view of ['Vertical', 'Horizontal']) {
+    await button(page, view).click();
+    assert.equal(await page.locator('#week').textContent(), week);
+    assert.equal(await owned.getAttribute('data-booking-id'), id);
+  }
 });

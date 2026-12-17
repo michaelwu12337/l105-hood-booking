@@ -10,31 +10,35 @@
   <script type="module" src="/booking.js"></script>
 </head>
 <body data-view="timetable">
+  <header class="site-header">
+    <h1><img src="/favicon.svg" width="34" height="34" alt="">L105 Hood Booking</h1>
+    <span id="occupancy"></span>
+    <time id="clock"></time>
+    <button id="subscribe" type="button" aria-haspopup="dialog" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v16H3zM7 3v4M17 3v4M3 10h18M12 13v5M9.5 15.5h5"/></svg>Subscribe to my bookings</button>
+    <button id="new" type="button" class="primary" disabled><span aria-hidden="true">＋</span> New booking</button>
+  </header>
   <main>
-    <header class="site-header">
-      <div>
-        <h1>L105 Hood Booking</h1>
-        <p>Tissue-culture hood · Hong Kong time (HKT)</p>
-      </div>
-      <a href="/">List view</a>
-    </header>
-    <section class="calendar" aria-labelledby="schedule">
+    <section aria-labelledby="week">
       <div class="calendar-header">
-        <div>
-          <h2 id="schedule">Weekly timetable</h2>
-          <p id="week" class="muted" aria-live="polite"></p>
-        </div>
+        <h2 id="week" aria-live="polite"></h2>
         <div class="week-controls" aria-label="Week navigation">
           <button id="prev" type="button" aria-label="Previous week">‹</button>
           <button id="now" type="button">This week</button>
           <button id="next" type="button" aria-label="Next week">›</button>
           <button id="refresh" type="button">Refresh</button>
         </div>
-        <button id="subscribe" type="button" aria-haspopup="dialog" disabled>Subscribe to my bookings</button>
-        <button id="new" type="button" class="primary" disabled>New booking</button>
+        <div class="layouts" role="group" aria-label="Timeline layout">
+          <button id="vertical"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM9 4v16M15 4v16"/></svg>Vertical</button>
+          <button id="horizontal"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 3h16v18H4zM4 9h16M4 15h16"/></svg>Horizontal</button>
+        </div>
       </div>
+      <p id="status" role="status" hidden></p>
+      <div id="day-picker" aria-label="Day to show"></div>
+      <div id="days" aria-busy="true"><p class="loading">Loading bookings…</p></div>
       <div class="timeline-tools">
-        <p class="muted" id="timeline-hint">Drag down a free time range to book. Select a booking for details.</p>
+        <strong>My bookings</strong>
+        <p class="muted" id="timeline-hint">Drag over free time to book. Select a booking for details.</p>
+        <select id="theme" aria-label="Colour theme"><option>Blue</option><option>Clay</option><option>Dusk</option></select>
         <div class="jumps" aria-label="Jump to time">
           <button type="button" data-hour="9">09:00</button>
           <button type="button" id="jump-current">Now</button>
@@ -42,9 +46,6 @@
         <button type="button" id="touch-select" aria-pressed="false">Drag to select</button>
       </div>
       <p id="weekly-clicks" class="muted weekly-clicks" title="Saved changes and refreshes, Monday to Sunday in Hong Kong time">Loading weekly activity…</p>
-      <p id="status" role="status" hidden></p>
-      <div id="day-picker" aria-label="Day to show"></div>
-      <div id="days" aria-busy="true"><p class="loading">Loading bookings…</p></div>
     </section>
     <section class="calendar weekly-details" aria-labelledby="history-heading">
       <h2 id="history-heading">Weekly change history</h2>

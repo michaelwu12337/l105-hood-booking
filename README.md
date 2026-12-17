@@ -1,6 +1,6 @@
 # L105 Hood Booking
 
-Lab members use the [weekly timetable](https://l105-hood-booking.vercel.app/timetable) to reserve the L105 tissue-culture hood. The calendar uses Hong Kong time. Select a free time or drag vertically to open the booking form. On a touchscreen, use **Drag to select** to select a longer range. Enter a booking name once to reuse it in that browser. Select **Now** to jump to the current Hong Kong time. Anyone with the timetable link can rename, reschedule or cancel an upcoming booking. Bookings lock at their Hong Kong start time. Use **Check out early** on an in-progress booking to record an early finish and release the remaining time. The finish is rounded up to the next minute, and new bookings can begin at the next available 15-minute boundary. Completed bookings appear in gray and remain available to view.
+Lab members use the [weekly timetable](https://l105-hood-booking.vercel.app/timetable) to reserve the L105 tissue-culture hood. The calendar uses Hong Kong time. Select a free time or drag along the time axis to open the booking form. On a touchscreen, use **Drag to select** to select a longer range. Enter a booking name once to reuse it in that browser. Select **Now** to jump to the current Hong Kong time. Anyone with the timetable link can rename, reschedule or cancel an upcoming booking. Bookings lock at their Hong Kong start time. Use **Check out early** on an in-progress booking to record an early finish and release the remaining time. The finish is rounded up to the next minute, and new bookings can begin at the next available 15-minute boundary. Completed bookings appear in gray and remain available to view.
 
 Choose **Subscribe to my bookings** in the timetable, select the name you book under, and click **Get calendar link**. The link includes only bookings under that name made in the current browser profile. Apple Calendar opens the subscription directly. In Google Calendar on a computer, copy the link into **From URL**. Keep the link private. Apps refresh the calendar on their own schedule. If you already subscribed with the original link, remove that subscription and add a new one for your booking name.
 
@@ -12,8 +12,7 @@ The shared **booking actions this week** counter shows saved creations, reschedu
 
 ## Editing the site
 
-- `public/timetable.html` contains the vertical weekly timetable. The former `/timeline` URL redirects to `/timetable`.
-- `public/index.html` contains the alternate list view. Both views share `public/booking.js` and `public/booking.css`.
+- `public/timetable.html` serves both layouts. The root URL opens Horizontal and `/timetable` opens Vertical. Switching preserves the displayed week and updates the URL. The former `/timeline` URL redirects to `/timetable`. Blue, Clay and Dusk are browser-local colour preferences.
 - `api/bookings.js` handles shared reservations, conflict checks, rescheduling, and cancellation.
 - `vercel.json` configures the production deployment. Vercel Blob stores live reservations separately from this repository.
 

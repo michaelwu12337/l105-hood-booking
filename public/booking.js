@@ -5,7 +5,34 @@ const dialog = $('booking-dialog');
 const form = $('booking-form');
 const days = $('days');
 const subscribeButton = $('subscribe');
-const timelineView = document.body.dataset.view === 'timetable';
+let horizontal = location.pathname === '/';
+function setLayout(sideways) {
+  drag?.cancel();
+  rememberTime();
+  horizontal = sideways;
+  document.body.classList.toggle('horizontal', sideways);
+  $('horizontal').setAttribute('aria-pressed', String(sideways));
+  $('vertical').setAttribute('aria-pressed', String(!sideways));
+  if (ready) {
+    renderTimeline(renderedWeek, weekBookings);
+    refreshBookingStates();
+  }
+}
+for (const id of ['horizontal', 'vertical']) {
+  $(id).onclick = () => {
+    if (horizontal === (id === 'horizontal')) return;
+    history.replaceState(null, '', (horizontal ? '/timetable' : '/') + location.search + location.hash);
+    setLayout(!horizontal);
+  };
+}
+const theme = $('theme');
+try { theme.value = localStorage.getItem('l105-theme') || 'Blue'; } catch {}
+if (!theme.value) theme.value = 'Blue';
+document.body.dataset.theme = theme.value;
+theme.onchange = () => {
+  document.body.dataset.theme = theme.value;
+  try { localStorage.setItem('l105-theme', theme.value); } catch {}
+};
 const dayMs = 86400000;
 const dayMinutes = 1440;
 const step = 15;
@@ -24,7 +51,15 @@ const timeRange = (start, end) => time(start) + '–' + time(end);
 let week = monday(today());
 let activeDay = today();
 let renderedWeek;
-let timelineScrollTop;
+let firstMinute = 540;
+function rememberTime() {
+  const grid = days.querySelector('.timeline-grid');
+  if (!grid) return;
+  const scroll = grid.parentElement;
+  const offset = horizontal ? scroll.scrollLeft : scroll.scrollTop;
+  const size = horizontal ? grid.offsetWidth : grid.offsetHeight;
+  if (size) firstMinute = offset / size * dayMinutes;
+}
 let weekBookings = [];
 let renderedSignature;
 let requestVersion = 0;
@@ -271,8 +306,8 @@ function displayWeek(requested, bookings) {
   if (ready && requested === renderedWeek && signature === renderedSignature) return;
 
   const focusedBooking = document.activeElement?.dataset.bookingId;
-  if (timelineView) renderTimeline(requested, bookings);
-  else renderList(requested, bookings);
+  rememberTime();
+  renderTimeline(requested, bookings);
   renderedWeek = requested;
   renderedSignature = signature;
   weekBookings = bookings;
@@ -290,7 +325,8 @@ async function load(mutationMessage = '', refresh = false) {
   const version = ++requestVersion;
   const requested = week;
   if (renderedWeek !== requested) {
-    timelineScrollTop = days.querySelector('.timeline-scroll')?.scrollTop ?? timelineScrollTop;
+    rememberTime();
+    $('occupancy').textContent = '';
     ready = false;
     renderedWeek = undefined;
     weekBookings = [];
@@ -338,7 +374,7 @@ function showWeek(day) {
   week = monday(day);
   activeDay = day;
   if (ready && renderedWeek === week) {
-    if (timelineView) selectDay(day);
+    selectDay(day);
     return;
   }
   status('');
@@ -357,8 +393,8 @@ function colorBooking(button, name) {
   for (const character of normalized) hash = Math.imul(hash ^ character.codePointAt(0), 16777619);
   hash = (hash ^ (hash >>> 16)) >>> 0;
   const hue = hash % 360;
-  const saturation = 66 + (Math.floor(hash / 360) % 17);
-  const lightness = 87 + (Math.floor(hash / 6120) % 5);
+  const saturation = 55 + (Math.floor(hash / 360) % 14);
+  const lightness = 91 + (Math.floor(hash / 6120) % 3);
   button.style.setProperty('--slot-bg', 'hsl(' + hue + ' ' + saturation + '% ' + lightness + '%)');
   button.style.setProperty('--slot-edge', 'hsl(' + hue + ' 57% 39%)');
   button.style.setProperty('--slot-text', 'hsl(' + hue + ' 64% 21%)');
@@ -377,6 +413,8 @@ const bookingStateLabel = {
 
 function refreshBookingStates() {
   const now = Date.now();
+  const live = weekBookings.find(item => bookingState(item, now) === 'in-progress');
+  $('occupancy').textContent = live ? live.name + ' booked until ' + time(live.end_min) : '';
   const bookingsById = new Map(weekBookings.map(booking => [booking.id, booking]));
   for (const button of days.querySelectorAll('[data-booking-id]')) {
     const state = bookingState(bookingsById.get(button.dataset.bookingId), now);
@@ -403,27 +441,9 @@ function bookingButton(booking, className) {
   return button;
 }
 
-function renderList(current, bookings) {
-  const list = el('div', undefined, 'day-list');
-  for (let i = 0; i < 7; i++) {
-    const day = addDays(current, i);
-    const row = el('div', undefined, 'list-day' + (day === today() ? ' today' : ''));
-    const slots = el('div', undefined, 'list-slots');
-    for (const booking of bookings.filter(b => b.day === day)) {
-      const button = bookingButton(booking, 'list-booking');
-      button.textContent = button.title;
-      slots.append(button);
-    }
-    if (!slots.childElementCount) slots.append(el('p', 'No bookings', 'muted'));
-    row.append(el('h3', formatDate(day, dayLabel)), slots);
-    list.append(row);
-  }
-  days.replaceChildren(list);
-}
-
 function positionSlot(element, start, end) {
-  element.style.top = start / dayMinutes * 100 + '%';
-  element.style.height = (end - start) / dayMinutes * 100 + '%';
+  element.style[horizontal ? 'left' : 'top'] = start / dayMinutes * 100 + '%';
+  element.style[horizontal ? 'width' : 'height'] = (end - start) / dayMinutes * 100 + '%';
 }
 
 function selectDay(day) {
@@ -437,14 +457,18 @@ function selectDay(day) {
 }
 
 function refreshCurrentTime() {
+  const now = hktNow();
+  $('clock').textContent = now.slice(11, 16) + ' HKT';
   const marker = $('current-time');
   if (!marker) return;
   const stamp = hktNow();
   const day = stamp.slice(0, 10);
-  const tracks = marker.parentElement.querySelectorAll('.timeline-track');
-  marker.hidden = ![...tracks].some(track => track.dataset.day === day);
+  const tracks = days.querySelectorAll('.timeline-track');
+  const current = [...tracks].find(track => track.dataset.day === day);
+  marker.hidden = !current;
+  if (current && marker.parentElement !== current) current.append(marker);
   marker.classList.toggle('on-active-day', activeDay === day);
-  marker.style.top = minuteOfDay(stamp) / dayMinutes * 100 + '%';
+  marker.style[horizontal ? 'left' : 'top'] = minuteOfDay(stamp) / dayMinutes * 100 + '%';
   const label = marker.firstElementChild;
   label.textContent = stamp.slice(11, 16);
   label.dateTime = stamp.slice(0, 16) + '+08:00';
@@ -472,10 +496,9 @@ function setDragMode(enabled) {
 }
 
 function renderTimeline(current, bookings) {
-  const oldScroll = days.querySelector('.timeline-scroll')?.scrollTop ?? timelineScrollTop;
   const scroll = el('div', undefined, 'timeline-scroll');
   scroll.tabIndex = 0;
-  scroll.setAttribute('aria-label', 'Weekly booking timetable, scroll down for later times');
+  scroll.setAttribute('aria-label', 'Weekly booking timetable, scroll ' + (horizontal ? 'right' : 'down') + ' for later times');
   const head = el('div', undefined, 'timeline-head');
   const grid = el('div', undefined, 'timeline-grid');
   const hours = el('div', undefined, 'hours');
@@ -488,12 +511,13 @@ function renderTimeline(current, bookings) {
     const daySlots = bookings.filter(b => b.day === day);
     const date = el('span', formatDate(day, dayLabel), 'day' + (day === today() ? ' today' : ''));
     date.dataset.day = day;
+    date.replaceChildren(formatDate(day, { weekday: 'short' }), el('b', String(new Date(day).getUTCDate())));
     head.append(date);
 
     const picker = el('button', formatDate(day, { weekday: 'short' }));
     picker.type = 'button';
     picker.dataset.day = day;
-    picker.setAttribute('aria-label', date.textContent);
+    picker.setAttribute('aria-label', formatDate(day, dayLabel));
     picker.append(el('span', String(new Date(day).getUTCDate())));
     picker.onclick = () => { selectDay(day); status(''); };
     dayButtons.append(picker);
@@ -504,6 +528,9 @@ function renderTimeline(current, bookings) {
     for (const booking of daySlots) {
       const button = bookingButton(booking, 'booking');
       button.append(el('span', booking.name));
+      const duration = booking.end_min - booking.start_min;
+      if (duration <= 30) button.classList.add('short');
+      if (duration < 75) button.classList.add('compact');
       if (booking.end_min - booking.start_min >= 30) {
         button.append(el('span', timeRange(booking.start_min, booking.end_min), 'booking-time'));
       }
@@ -524,12 +551,14 @@ function renderTimeline(current, bookings) {
   days.replaceChildren(scroll);
   selectDay(activeDay);
   setDragMode(dragMode);
-  scroll.scrollTop = oldScroll ?? grid.offsetHeight / 3;
+  jumpToMinute(firstMinute);
 }
 
 function jumpToMinute(minute) {
   const grid = days.querySelector('.timeline-grid');
-  if (grid) grid.parentElement.scrollTop = grid.offsetHeight * minute / dayMinutes;
+  if (!grid) return;
+  if (horizontal) grid.parentElement.scrollLeft = grid.offsetWidth * minute / dayMinutes;
+  else grid.parentElement.scrollTop = grid.offsetHeight * minute / dayMinutes;
 }
 
 for (const button of document.querySelectorAll('[data-hour]')) {
@@ -543,7 +572,7 @@ $('jump-current')?.addEventListener('click', async () => {
 });
 $('touch-select')?.addEventListener('click', () => setDragMode(!dragMode));
 
-if (timelineView && matchMedia('(any-pointer: coarse)').matches) {
+if (matchMedia('(any-pointer: coarse)').matches) {
   $('timeline-hint').textContent = 'Tap a free time to book, or use Drag to select for a longer slot.';
 }
 
@@ -565,8 +594,10 @@ function startDrag(event, scroll, track, day, bookings) {
   const canDrag = !touch || dragMode;
   if (!touch) event.preventDefault();
   const pointer = event.pointerId;
-  const clickedY = event.clientY;
-  let clientY = clickedY;
+  const coordinate = event => horizontal ? event.clientX : event.clientY;
+  const axis = horizontal ? 'scrollLeft' : 'scrollTop';
+  const origin = coordinate(event);
+  let position = origin;
   let direction = 0;
   let moved = false;
   let frame = 0;
@@ -574,13 +605,13 @@ function startDrag(event, scroll, track, day, bookings) {
 
   function minuteAt(y) {
     const box = track.getBoundingClientRect();
-    return Math.max(0, Math.min(dayMinutes, (y - box.top) / box.height * dayMinutes));
+    return Math.max(0, Math.min(dayMinutes, (horizontal ? (y - box.left) / box.width : (y - box.top) / box.height) * dayMinutes));
   }
 
-  const anchor = minuteAt(clientY);
+  const anchor = minuteAt(position);
 
   function range() {
-    const cursor = moved ? minuteAt(clientY) : anchor;
+    const cursor = moved ? minuteAt(position) : anchor;
     const first = Math.min(dayMinutes - step, Math.floor(Math.min(anchor, cursor) / step) * step);
     const last = moved ? Math.round(Math.max(anchor, cursor) / step) * step : first + step;
     return [first, Math.max(first + step, last)];
@@ -599,9 +630,9 @@ function startDrag(event, scroll, track, day, bookings) {
   }
 
   function update(event) {
-    if (event.clientY !== clientY) direction = Math.sign(event.clientY - clientY);
-    clientY = event.clientY;
-    if (Math.abs(clientY - clickedY) > 4) moved = true;
+    if (coordinate(event) !== position) direction = Math.sign(coordinate(event) - position);
+    position = coordinate(event);
+    if (Math.abs(position - origin) > 4) moved = true;
   }
 
   function move(event) {
@@ -612,13 +643,14 @@ function startDrag(event, scroll, track, day, bookings) {
 
   function autoScroll() {
     const box = scroll.getBoundingClientRect();
-    const top = box.top + scroll.firstElementChild.offsetHeight;
-    const delta = direction > 0 && clientY > box.bottom - 26 ? 8
-      : direction < 0 && clientY < top + 26 ? -8 : 0;
+    const top = horizontal ? box.left + scroll.firstElementChild.offsetWidth : box.top + scroll.firstElementChild.offsetHeight;
+    const edge = horizontal ? box.right : box.bottom;
+    const delta = direction > 0 && position > edge - 26 ? 8
+      : direction < 0 && position < top + 26 ? -8 : 0;
     if (moved && delta) {
-      const before = scroll.scrollTop;
-      scroll.scrollTop += delta;
-      if (before !== scroll.scrollTop) paint();
+      const before = scroll[axis];
+      scroll[axis] += delta;
+      if (before !== scroll[axis]) paint();
     }
     frame = requestAnimationFrame(autoScroll);
   }
@@ -904,11 +936,11 @@ form.onsubmit = async event => {
       }
       await load(message);
     }
-    if (!isCancel && !isRename && !isCheckout && timelineView) {
+    if (!isCancel && !isRename && !isCheckout) {
       const scroll = days.querySelector('.timeline-scroll');
       if (scroll) {
         const grid = scroll.querySelector('.timeline-grid');
-        scroll.scrollTop = grid.offsetHeight * Math.max(0, slot.start - 30) / dayMinutes;
+        jumpToMinute(Math.max(0, slot.start - 30));
         [...grid.querySelectorAll('.booking')].find(button => button.dataset.bookingId === result.id)
           ?.focus({ preventScroll: true });
       }
@@ -918,7 +950,7 @@ form.onsubmit = async event => {
       week = resultWeek;
       activeDay = slot.day;
       acceptWeek(resultWeek, error.schedule);
-      if (timelineView) jumpToMinute(Math.max(0, slot.start - 30));
+      jumpToMinute(Math.max(0, slot.start - 30));
     }
     if (['stale-booking', 'booking-locked', 'checkout-unavailable'].includes(error.code) &&
         Array.isArray(error.schedule?.bookings)) {
@@ -939,6 +971,7 @@ form.onsubmit = async event => {
   }
 };
 
+setLayout(horizontal);
 load('', performance.getEntriesByType('navigation')[0]?.type === 'reload');
 tickCurrentTime();
 document.addEventListener('visibilitychange', () => {

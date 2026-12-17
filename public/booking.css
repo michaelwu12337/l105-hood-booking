@@ -262,7 +262,7 @@ label input, label select { width: 100%; font-weight: 500; }
 .horizontal #current-time { inset: 0 auto 0 0; width: 0; height: auto; }
 .horizontal #current-time::after {
   inset: 0; width: 2px; border: 0;
-  background: linear-gradient(#ed4557 15%, transparent 15% 85%, #ed4557 85%);
+  background: #ed4557;
 }
 .horizontal #current-time time { bottom: 100%; transform: translateX(50%); }
 

@@ -427,6 +427,11 @@ test('old timetable URL redirects and the Hong Kong clock follows the displayed 
   assert.equal(page.url(), url + '/');
   assert.equal(await page.locator('.timeline-head .day:visible').count(), 7);
   assert.ok(Math.abs(await line.evaluate(element => parseFloat(element.style.left)) - 698 / 1440 * 100) < 0.001);
+  const marker = await line.evaluate(element => {
+    const stroke = getComputedStyle(element, '::after');
+    return [stroke.backgroundColor, stroke.backgroundImage, getComputedStyle(element).pointerEvents];
+  });
+  assert.deepEqual(marker, ['rgb(237, 69, 87)', 'none', 'none']);
   await button(page, 'Vertical').click();
   assert.equal(page.url(), url + '/timetable');
 });
